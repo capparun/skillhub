@@ -11,7 +11,7 @@ export function validatePolicy(task){
 // declared allowance. Replay consumes nothing; batch steps count individually.
 export function reservation(request){
  const steps=request.operation==='operations.batch'?request.input.operations.map(s=>({operation:({'account-search':'company.search','lead-search':'person.search','account-read':'company.read','lead-read':'person.read'})[s.command],input:s.input})): [request];
- return steps.reduce((n,s)=>({pages:n.pages+(['company.search','person.search','search.next'].includes(s.operation)?s.input.max_pages??1:0),details:n.details+(['company.read','person.read','person.experience','person.projects'].includes(s.operation)?1:0)}),{pages:0,details:0});
+ return steps.reduce((n,s)=>({pages:n.pages+(['company.search','person.search','search.next'].includes(s.operation)?s.input.max_pages??1:0),details:n.details+(['company.read','person.read','person.experience','person.projects','person.education'].includes(s.operation)?1:0)}),{pages:0,details:0});
 }
 export function checkBudget(record,operations,request,now=Date.now()){
  const b=record.task.budgets??{};const elapsed=(now-Date.parse(record.created_at))/1000;

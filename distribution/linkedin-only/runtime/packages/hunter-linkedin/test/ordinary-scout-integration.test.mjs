@@ -22,7 +22,7 @@ function browser({blockedPage,session='synthetic-session'}={}){
 test('real registered scout traverses pages, reports real page count and resumes the half page',async()=>{
  assert.equal(command.navigateBefore,false);
  const firstPage=browser();const first=await command.func(firstPage,args);
- assert.equal(first.candidates.length,30);assert.equal(first.meta.pagesViewed,2);assert.equal(first.pagination.scroll_rounds,0);assert.equal(first.stop_reason,'result_limit');assert.ok(first.cursor);assert.equal(firstPage.calls.goto.length,2);
+ assert.equal(first.candidates.length,30);assert.equal(first.candidates[0].card_evidence,undefined);assert.equal(first.meta.pagesViewed,2);assert.equal(first.pagination.scroll_rounds,0);assert.equal(first.stop_reason,'result_limit');assert.ok(first.cursor);assert.equal(firstPage.calls.goto.length,2);
  const nextPage=browser();const next=await command.func(nextPage,{...args,limit:60,cursor:first.cursor});
  assert.equal(next.candidates.length,60);assert.equal(next.new_count,30);assert.equal(nextPage.calls.goto.length,2);assert.match(nextPage.calls.goto[0],/page=2/);assert.equal(next.completeness,'complete');
  await assert.rejects(command.func(browser({session:'different-account'}),{...args,limit:60,cursor:first.cursor}),{code:'search_cursor_account_mismatch'});
@@ -54,4 +54,13 @@ test('registered scout reports keyword expansion and rejects invalid IDs before 
  const page=browser();const result=await command.func(page,{...args,location:'Singapore',industry:'Software',language:'English',limit:1});
  for(const field of ['location','industry','language'])assert.equal(result.filter_contract.applications.find(v=>v.field===field).method,'keyword_expansion');
  const invalid=browser();await assert.rejects(command.func(invalid,{...args,currentCompany:'123,Acme'}),{code:'invalid_currentCompany_ids'});assert.equal(invalid.calls.cookies,0);assert.equal(invalid.calls.goto.length,0);
+});
+
+test('reported Greater Indore Area layout keeps location separate and headline aligned with title',async()=>{
+ // Synthetic layout based on the report, NOT the missing original Windows DOM.
+ const page=browser();let url='';page.goto=async value=>{url=value;};
+ page.evaluate=async()=>({url,results:[{profileId:'synthetic-indore',profileUrl:'https://www.linkedin.com/in/synthetic-indore/',rawLines:['Fixture Person • 3rd+','Software Engineer @ Stripe | Ex-Amazon, Ex-BrowserStack','Greater Indore Area'],headline:'Greater Indore Area',title:'stale value'}],pagination:{nextExists:false,nextEnabled:false,selectedPage:1},scroll:{top:0,height:100,total:100},loading:false});
+ const result=await command.func(page,{...args,limit:1,maxPages:1,evidence:true});
+ assert.equal(result.candidates.length,1);
+ const row=result.candidates[0];assert.equal(row.headline,'Software Engineer @ Stripe | Ex-Amazon, Ex-BrowserStack');assert.equal(row.title,row.headline);assert.equal(row.location,'Greater Indore Area');assert.equal(row.card_evidence.raw_lines[1],row.title);assert.equal(row.card_evidence.raw_lines[2],row.location);
 });

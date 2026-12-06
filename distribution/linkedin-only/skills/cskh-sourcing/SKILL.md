@@ -2,7 +2,7 @@
 name: cskh-sourcing
 description: |
   猎头寻访平台分发器 skill。接收 cskh-align 交付的 SourcingRequest 后，
-  按用户确认的渠道调用对应平台的原子化 pipeline。当前版本优先支持 LinkedIn。
+  按用户确认的渠道调用对应平台的原子化 pipeline。用户按岗位找候选人但未指定平台时，由本入口承接。
   触发词: sourcing / 寻访 / pipeline / 人才寻访 / 候选人搜索
 type: skill
 version: 2.2.2
@@ -12,7 +12,9 @@ disable: false
 
 # cskh-sourcing: 寻访平台分发器
 
-本 skill 是寻访执行的**通用入口**，不负责需求对齐、平台环境检查或具体平台内部的执行逻辑。它只接收已经确认的 SourcingRequest，并分发到对应平台 pipeline。
+实际在 LinkedIn 搜人或搜公司前，准备全部完成后，在当前对话单独展示[搜索执行确认表](../cskh-linkedin/references/search-brief.md)，用户确认该表后才可搜索。JBF 的确认仅用于岗位画像。专项直达、验证实测与接手已有任务同样适用。
+
+本 skill 是寻访执行的**通用入口**，不负责需求对齐、平台环境检查或具体平台内部的执行逻辑。收到“按这个岗位给我找一批人”时，复用已有画像。渠道未定就把建议渠道、理由和搜索范围放进计划一次确认；本轮已经确认 LinkedIn 就沿用该选择。只有请求与执行范围已确认后才派发平台搜索。
 
 > **平台原子化原则**：不同平台的寻访逻辑、字段、命令相互独立，一个 skill 只负责一个平台。当前版本优先实现 LinkedIn，猎聘和脉脉的完整 pipeline 作为未来扩展。
 

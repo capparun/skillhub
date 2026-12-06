@@ -94,3 +94,11 @@ test('person.read accepts an encoded row for a raw non-ASCII profile url',()=>{
  const r=normalize({...request,provider:'linkedin',operation:'person.read',input:{profile_url:'https://www.linkedin.com/in/妍-王-a52634337/'}},{ok:true,data:[{name:'Jazmín Wang',profile_url:'https://www.linkedin.com/in/%E5%A6%8D-%E7%8E%8B-a52634337/',about:'bio'}]});
  assert.equal(r.data.results.length,1);
 });
+
+test('education gateway compiles fixed diagnostic command and preserves missing versus empty',()=>{
+ const req={provider:'linkedin',operation:'person.education',account,input:{profile_url:'https://www.linkedin.com/in/sample/'}};
+ const plan=compile(req,{linkedinEntry:'/tmp/entry.mjs'});assert.ok(plan.args.includes('profile-education'));assert.ok(plan.args.includes('--diagnostics'));
+ const partial=normalize(req,{ok:true,data:{items:[],status:'not_rendered',coverage:'incomplete'}});assert.equal(partial.status,'partial');assert.equal(partial.data.results[0].education_status,'not_rendered');
+ const empty=normalize(req,{ok:true,data:{items:[],status:'empty_section',coverage:'explicit_empty'}});assert.equal(empty.status,'completed');assert.equal(empty.data.section_count,0);
+ assert.throws(()=>normalize(req,{ok:true,data:{items:[{profile_url:'https://www.linkedin.com/in/wrong/'}],status:'ok'}}),{code:'profile_identity_mismatch'});
+});

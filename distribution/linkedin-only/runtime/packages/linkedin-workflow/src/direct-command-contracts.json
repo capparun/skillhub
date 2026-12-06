@@ -3,7 +3,7 @@
   "contracts": [
     {
       "command": "linkedin profile-read",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/profile-read.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-read.js",
       "input": {
         "profile-url": {
           "type": "string",
@@ -49,13 +49,13 @@
         "未找到姓名"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "one_success_defined_sections_2026-10-29; previous_partial"
       }
     },
     {
       "command": "linkedin profile-experience",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/profile-experience.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-experience.js",
       "input": {
         "profile-url": {
           "type": "string",
@@ -107,13 +107,13 @@
         "EmptyResultError：没有可见且可解析的条目，不代表确实无经历/项目"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "one_success_7_entries_2026-10-29; previous_stale_page_identity_unresolved"
       }
     },
     {
       "command": "linkedin profile-projects",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/profile-projects.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-projects.js",
       "input": {
         "profile-url": {
           "type": "string",
@@ -157,7 +157,7 @@
         "EmptyResultError：没有可见且可解析的条目，不代表确实无经历/项目"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "not_checked"
       }
     },
@@ -288,11 +288,11 @@
         "不保存公司、不发消息"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "not_checked_current_candidate"
       },
       "command": "linkedin company",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/company.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/company.js",
       "input": {
         "company": {
           "type": "string",
@@ -337,11 +337,11 @@
         "读取/voyager/api/me；不返回cookie"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "not_checked_current_candidate"
       },
       "command": "linkedin whoami",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/auth.js + clis/_shared/site-auth.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/auth.js + clis/_shared/site-auth.js",
       "input": {},
       "output": {
         "adapter_return": "object",
@@ -591,7 +591,7 @@
     },
     {
       "command": "linkedin connections",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/connections.js",
+      "source": "@jackwener/opencli@2.0.2/clis/linkedin/connections.js",
       "input": {
         "limit": {
           "type": "integer",
@@ -632,13 +632,13 @@
         "EmptyResultError：未找到结果（inbox未读过滤为空除外）"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
+        "source_review": "reviewed_pinned_2.0.2",
         "live": "not_verified_for_current_candidate"
       }
     },
     {
       "command": "linkedin inbox",
-      "source": "@jackwener/opencli@2.0.1/clis/linkedin/inbox.js",
+      "source": "@jackwener/opencli@2.0.3/clis/linkedin/inbox.js + hunter-linkedin/lib/inbox-request-wait.js",
       "input": {
         "limit": {
           "type": "integer",
@@ -676,7 +676,7 @@
         "直接命令不执行网关expected_identity比对"
       ],
       "effects": [
-        "打开当前账号消息页面，等待10秒；未找到请求时再等待6秒读取一次",
+        "保留官方导航/会话和请求定位规则；未发现请求时同页有界观察最多35秒，使用真实时间等待，不刷新、不重发API。",
         "读取同源接口，不发送消息、不邀请、不修改关系",
         "打开平台页面的服务端副作用未验证，不能承诺未读状态绝不变化"
       ],
@@ -684,11 +684,12 @@
         "ArgumentError：limit非范围内整数",
         "AuthRequiredError：登录、Cookie缺失或接口401/403",
         "CommandExecutionError：接口或数据结构异常",
-        "EmptyResultError：未找到结果（inbox未读过滤为空除外）"
+        "EmptyResultError：未找到结果（inbox未读过滤为空除外）",
+        "inbox_not_ready：同页观察预算耗尽，不代表零消息；不自动重跑"
       ],
       "verification": {
-        "source_review": "reviewed_pinned_2.0.1",
-        "live": "not_verified_for_current_candidate"
+        "source_review": "pinned_2.0.3_original_locator_and_parser_with_bounded_poll",
+        "live": "Mac targeted regression: first locator missing, request observed after two 1-second waits, 3 rows returned; Windows unverified"
       }
     },
     {
@@ -775,6 +776,49 @@
       "verification": {
         "source_review": "reviewed_current_source",
         "live": "offline_child_process_test_passed; browser_stop_not_automatically_verified"
+      }
+    },
+    {
+      "command": "hunter-linkedin task-account-rebind",
+      "source": "packages/linkedin-workflow/src/linkedin/task-store.mjs",
+      "layer": "execution_support",
+      "input": {
+        "cli": "--input <JSON文件>",
+        "required": [
+          "directory",
+          "task_id",
+          "expected_account",
+          "account",
+          "confirm"
+        ],
+        "notes": "confirm=true；expected_account必须精确匹配原绑定；account.profile为已连接Chrome contextId"
+      },
+      "output": {
+        "adapter_return": "object",
+        "product_json_path": "data",
+        "fields": [
+          "status",
+          "backup",
+          "account",
+          "prior_evidence_reassigned"
+        ],
+        "semantics": "归档旧绑定并核验新登录账号，不迁移历史证据"
+      },
+      "preconditions": [
+        "无成功、部分成功或执行结果未知记录"
+      ],
+      "effects": [
+        "本地绑定替换与审计；只读身份核验"
+      ],
+      "errors": [
+        "task_binding_changed",
+        "task_rebind_evidence_requires_new_task",
+        "task_rebind_identity_unconfirmed"
+      ],
+      "verification": {
+        "status": "offline_tested",
+        "limitations": "Windows及真实身份恢复未实测",
+        "live": "not_tested"
       }
     }
   ]

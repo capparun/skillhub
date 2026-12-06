@@ -18,6 +18,7 @@ function fakePage({fatalAt}={}){
    calls.evaluate.push(script);
    const current=calls.goto.at(-1)??'';
    if(String(script).includes('nameReady'))return {nameReady:true,sections:'111',loading:false};
+   if(String(script).includes('section_excerpt'))return {url:current,heading_found:true,candidate_count:1};
    if(String(script).includes('education_rows')){
     const id=current.match(/\/in\/([^/]+)\//)?.[1]??'';
     return {education_rows:[{rank:1,school:`School ${id}`,degree:'MA',date_range:'2010 – 2012',start_date:'2010',end_date:'2012',description:'',raw_text:`School ${id} | MA`}],section_text:`School ${id} | MA`};
@@ -53,10 +54,11 @@ test('the installed profile-read command is used when provided',async t=>{
  assert.deepEqual(calls,[url('a'),url('b')]);
  assert.equal(result.rows[1].location,'Sichuan, China');
 });
-test('resume skips profiles already in the checkpoint',async t=>{
+test('resume skips profiles with checkpoint and persisted body',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'profile-batch-resume-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  writeFileSync(join(dir,'checkpoint.jsonl'),JSON.stringify({profile_url:url('a'),status:'ok'})+'\n');
+ writeFileSync(join(dir,'profiles.jsonl'),JSON.stringify(row('a'))+'\n');
  const {rows,summary}=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile:readRow});
  assert.equal(rows.length,1);
  assert.equal(summary.resumed_from_checkpoint,1);
@@ -182,4 +184,61 @@ test('education anchors and rows are normalized without scrolling',()=>{
  assert.equal(parsed.items[0].school,'Sichuan University');
  assert.equal(parsed.text,'Sichuan University | MA');
  assert.equal(experienceText([{title:'Teacher',company:'School',date_range:'2015 – 2020'}]),'Teacher @ School (2015 – 2020)');
+});
+
+test('orphan success checkpoint cannot silently lose a requested person',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-orphan-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ writeFileSync(join(dir,'checkpoint.jsonl'),JSON.stringify({profile_url:url('a'),status:'ok'})+'\n');
+ const {summary}=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile:async u=>{if(u===url('b'))throw Error('failed');return readRow(u);}});
+ assert.deepEqual(summary.checkpoint_missing_bodies,[url('a')]);
+ assert.equal(summary.outcomes.length,2);assert.equal(summary.selected_results_total,1);assert.deepEqual(summary.failed_profiles,[url('b')]);
+});
+
+test('education does not depend on a fragile English heading wait',async()=>{const page=fakePage();await readProfileFromPage(page,url('wait-unit'),8);assert.equal(page.calls.wait.some(x=>x?.text==='Education'),false);});
+
+test('alias and canonical requests produce one person and both resume without reading',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-alias-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const alias=url('ACoFixture');
+ const canonical=url('fixture');
+ const readProfile=async requested=>({...row('fixture'),...(requested===alias?{requested_profile_url:alias,profile_reference:'ACoFixture',identity_resolution:{requested_url:alias,observed_reference:'ACoFixture',name:'Person fixture',url:canonical,status:'resolved'}}:{})});
+ const first=await runProfileBatch({urls:[alias,canonical],outputDir:dir,readProfile});
+ assert.equal(first.summary.selected_results_total,2);
+ assert.equal(first.summary.results_total,1);
+ assert.equal(first.profiles.length,1);
+ const second=await runProfileBatch({urls:[alias,canonical],outputDir:dir,readProfile:async()=>{throw new Error('must not read');}});
+ assert.equal(second.summary.resumed_from_checkpoint,2);
+ assert.equal(second.summary.results_total,1);
+ assert.deepEqual(second.summary.unprocessed_profiles,[]);
+});
+
+test('batch rejects a fabricated request alias without top-card identity evidence',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-alias-invalid-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const alias=url('ACoFixture');
+ const result=await runProfileBatch({urls:[alias],outputDir:dir,readProfile:async()=>({...row('other'),requested_profile_url:alias})});
+ assert.equal(result.summary.results_total,0);
+ assert.deepEqual(result.summary.failed_profiles,[alias]);
+});
+
+test('identity-only profile stays accounted for without counting a content read', async t => {
+ const dir = mkdtempSync(join(tmpdir(), 'profile-identity-only-'));
+ t.after(() => rmSync(dir, {recursive:true, force:true}));
+ const options = {urls:[url('a')], outputDir:dir, readProfile:async () => ({
+   profile_url:url('a'), name:'Example', headline:'She/Her', about:' ', experience:'', education:''
+ })};
+ const first = await runProfileBatch(options);
+ assert.equal(first.rows[0].headline, '');
+ assert.deepEqual(first.rows[0].observed_sections, []);
+ assert.equal(first.summary.read_ok, 0);
+ assert.equal(first.summary.results_total, 1);
+ const resumed = await runProfileBatch({...options, readProfile:assert.fail});
+ assert.deepEqual(resumed.summary.content_unavailable_profiles, [url('a')]);
+});
+
+test('batch delegates education to the registered command and retains partial status',async()=>{
+ let calls=0;
+ const result=await readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async(page,args)=>{calls++;assert.equal(args.diagnostics,true);return {items:[],status:'not_rendered',coverage:'incomplete',source_url:url('a')+'details/education/',diagnostics:{heading_found:false}};}}:undefined});
+ assert.equal(calls,1);assert.equal(result.education,'');assert.equal(result.education_status,'not_rendered');assert.deepEqual(result.education_items,[]);
+});
+test('education timeout is not swallowed or replaced by homepage text',async()=>{
+ await assert.rejects(readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async()=>{throw Object.assign(new Error('timed out'),{code:'page_operation_timeout'});}}:undefined}),{code:'page_operation_timeout'});
 });

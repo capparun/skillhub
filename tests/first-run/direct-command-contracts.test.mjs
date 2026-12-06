@@ -14,7 +14,7 @@ test('pinned profile normalizers expose documented output fields',{skip:!host},a
  }
 });
 test('direct contracts distinguish gateway wrappers and missing data',()=>{
- assert.equal(new Set(contracts.map(c=>c.command)).size,16);
+ assert.equal(new Set(contracts.map(c=>c.command)).size,17);
  for(const c of contracts){assert.ok(c.preconditions.length);assert.ok(c.effects.length);assert.ok(c.errors.length);assert.ok(c.verification.live);assert.equal(c.output.product_json_path,'data');}
  for(const c of contracts.filter(c=>c.command.startsWith('linkedin profile-'))){assert.ok(c.output.missing);assert.equal(c.input['profile-url'].required,false);assert.ok(!c.output.fields.includes('coverage'));}
 });

@@ -177,6 +177,8 @@ export async function collectOutreachContext(input, options = {}) {
       profileUrl: input.candidate.profileUrl,
       returnedProfileUrl: rowProfileUrl(profileRow) || null,
       shapeSupported: Boolean(capabilitySnapshot),
+      connectionDegree: capabilitySnapshot?.candidate?.connectionDegree || null,
+      hasConversation: Boolean(threadSnapshot),
       actions: capabilitySnapshot ? [
         ...(capabilitySnapshot.candidate.connectEntry === 'profile_button' || capabilitySnapshot.candidate.connectEntry === 'more_menu' ? ['Connect'] : []),
         ...(capabilitySnapshot.candidate.messageEntry === 'profile_button' ? ['Message'] : []),

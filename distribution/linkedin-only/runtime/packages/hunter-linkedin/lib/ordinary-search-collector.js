@@ -1,3 +1,4 @@
+import {profileReferenceFromKeys} from './profile-reference.js';
 import {createHash} from 'node:crypto';
 
 const fail=code=>{throw Object.assign(new Error(code),{code});};
@@ -31,7 +32,16 @@ export function inspectOrdinarySearchDOM(){
     const all=[...list.querySelectorAll('[role="listitem"]')];
     return {all,parent:list.parentElement,likes:all.filter(cardLike).length};
   }).filter(entry=>entry.likes>0);
-  if(lists.length){
+  // Search-specific markers identify result lists even when their parents differ.
+  // Do not merge every list: recommendations and mutual contacts also contain /in/ links.
+  const isSearchCard=item=>[item,...(item.querySelectorAll?.('[componentkey]')??[])].some(node=>
+    /^SearchResultssnippet_ACo[A-Za-z0-9_-]+$/.test(node.getAttribute?.('componentkey')||''));
+  const searchLists=lists.filter(entry=>entry.all.some(isSearchCard));
+  if(searchLists.length){
+    items=[...new Set(searchLists.flatMap(entry=>entry.all))];
+    matchedSelector='search-result-marked lists [role="listitem"]';
+  }
+  else if(lists.length){
     // LinkedIn can split one result page into sibling role=list containers (for example
     // named cards in one list and visibility-limited cards in another). Group lists by
     // their parent container and read the whole group instead of the single largest list.
@@ -49,22 +59,34 @@ export function inspectOrdinarySearchDOM(){
     if(matches.length){items=matches;matchedSelector=selector;break;}
   }
   const results=[],seen=new Set();
+  const unresolvedReferences=[];
   const identities={identified:0,visibility_limited:0,unresolved:0,cards:items.length,source:items.length?'result_cards':'link_fallback'};
   // 1 = added, 0 = valid duplicate card, -1 = link outside the profile URL contract.
   // textContent concatenates card lines without separators, so "headline" and "location"
   // cannot be told apart afterwards. innerText keeps the rendered line breaks; card
   // parsing uses it when the browser provides it.
   const cardLines=element=>String(element.innerText??'').split('\n').map(s=>s.replace(/\s+/g,' ').trim()).filter(Boolean);
-  const add=(link,rawName,rawLines=[])=>{
+  const cardOpenToWork=element=>{
+    const labels=[...(element.querySelectorAll?.('[alt], [aria-label]')??[])].map(e=>e.getAttribute('alt')||e.getAttribute('aria-label')||'');
+    const evidence=labels.find(text=>/#?open\s*to\s*work|愿意接受工作机会|正在求职/i.test(text))||'';
+    return {status:evidence?'publicly_visible':'not_observed',source:location.href,observed_at:new Date().toISOString(),evidence};
+  };
+  const add=(link,rawName,rawLines=[],openToWork={status:'unknown',source:location.href,observed_at:new Date().toISOString(),evidence:''})=>{
     try{const u=new URL(link.href);if(!/^(www\.)?linkedin\.com$/.test(u.hostname)||!/^\/in\/[^/]+\/?$/.test(u.pathname))return -1;
       u.hostname='www.linkedin.com';u.search='';u.hash='';u.pathname=u.pathname.replace(/\/$/,'')+'/';
-      const id=u.pathname.split('/')[2];if(seen.has(id))return 0;seen.add(id);results.push({profileId:id,profileUrl:u.href,rawName:rawName.replace(/\s+/g,' ').trim(),rawLines:rawLines.slice(0,8)});return 1;
+      const id=u.pathname.split('/')[2];if(seen.has(id))return 0;seen.add(id);results.push({profileId:id,profileUrl:u.href,rawName:rawName.replace(/\s+/g,' ').trim(),rawLines:rawLines.slice(0,8),openToWork});return 1;
     }catch{return -1;}
   };
   for(const item of items){
     const link=item.querySelector('a[href*="/in/"]');
-    if(!link){identities[anonymousName.test(item.textContent||'')?'visibility_limited':'unresolved']++;continue;}
-    const state=add(link,item.textContent||link.textContent||'',cardLines(item));
+    const keys=[item,...(item.querySelectorAll?.('[componentkey]')??[])].map(node=>node.getAttribute?.('componentkey')||'');
+    if(!link){
+      unresolvedReferences.push({component_keys:keys,rawLines:cardLines(item),rawName:item.textContent||'',source_url:url,openToWork:cardOpenToWork(item)});
+      identities[anonymousName.test(item.textContent||'')?'visibility_limited':'unresolved']++;
+      continue;
+    }
+    const state=add(link,item.textContent||link.textContent||'',cardLines(item),cardOpenToWork(item));
+    if(state===1)results.at(-1).component_keys=keys;
     identities[state<0?'unresolved':'identified']++;
   }
   if(!items.length){for(const link of root.querySelectorAll('a[href*="/in/"]')){
@@ -93,22 +115,25 @@ export function inspectOrdinarySearchDOM(){
   const noResults=!results.length&&/No results found|We (?:couldn.t|could not) find|没有结果|未找到.*结果/i.test(headings);
   const workspace=document.querySelector('main#workspace');
   const scroller=workspace&&/auto|scroll/.test(getComputedStyle(workspace).overflowY)?workspace:document.scrollingElement??document.documentElement;
-  return {url,results,anonymous_count:anonymousCount,identity:identities,card_signature:resultCardSignature,login,verification,blocked,noResults,filter_state:filterState,pagination:{nextExists,nextEnabled,nextInViewport,ambiguous:next.length>1,selectedPage:selected.length===1?selected[0]:null},scroll:{top:scroller.scrollTop,height:scroller.clientHeight,total:scroller.scrollHeight},loading:!!root.querySelector('[aria-busy="true"],.artdeco-loader'),diagnostics:{matchedSelector,matchedItems:items.length}};
+  return {url,results,unresolved_references:unresolvedReferences,anonymous_count:anonymousCount,identity:identities,card_signature:resultCardSignature,login,verification,blocked,noResults,filter_state:filterState,pagination:{nextExists,nextEnabled,nextInViewport,ambiguous:next.length>1,selectedPage:selected.length===1?selected[0]:null},scroll:{top:scroller.scrollTop,height:scroller.clientHeight,total:scroller.scrollHeight},loading:!!root.querySelector('[aria-busy="true"],.artdeco-loader'),diagnostics:{matchedSelector,matchedItems:items.length}};
 }
 
 // Run a whole bounded search in one authenticated adapter invocation. No new
 // identity navigation per page. Account checks remain in the ordinary gateway.
 const anonymousPolicies=['stop','continue'];
+const rowKeys=row=>[row.profile_reference,row.profileId,row.profileUrl].filter(Boolean);
 export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limit,maxPages,previous,onCheckpoint,anonymousPolicy='stop',sleep=ms=>new Promise(r=>setTimeout(r,ms)),clock=()=>performance.now(),waitMs=15000,pageGapMs=[0,0],random=Math.random}){
   if(!Number.isInteger(limit)||limit<1||limit>2500||maxPages!==undefined&&(!Number.isInteger(maxPages)||maxPages<1||maxPages>250))fail('invalid_search_limit');
   if(!anonymousPolicies.includes(anonymousPolicy))fail('invalid_anonymous_policy');
   const fingerprint=queryKey(searchUrl);
   if(previous&&(previous.query_fingerprint!==fingerprint||!Array.isArray(previous.results)||!Number.isInteger(previous.page)||previous.page<1||previous.page>2500))fail('cursor_query_mismatch');
   if(previous&&(previous.anonymous_policy??'stop')!==anonymousPolicy)fail('cursor_policy_mismatch');
-  const results=structuredClone(previous?.results??[]),seen=new Set(results.map(r=>r.profileId));
+  const results=structuredClone(previous?.results??[]),seen=new Set(results.flatMap(rowKeys));
   if(previous&&results.length>=limit)fail('resume_limit_must_increase');
   let page=previous?.page??Number(new URL(searchUrl).searchParams.get('page')||1),pagesRead=0,scrollRounds=0,stop='result_limit',complete=false,interruption=null,pendingIds=previous?.page_ids??null,lastCardSignature=null;
-  const filterObservations=new Map(),pageObservations=new Map();
+  const filterObservations=new Map(),pageObservations=new Map(),incompletePages=[];
+  const references=new Map((previous?.unresolved_references??[]).map(row=>[row.id,row]));
+  const pendingReferences=()=>[...references.values()].filter(reference=>results.some(row=>row.identity_status==='unresolved'&&row.profile_reference===reference.id));
   const timing={navigation_ms:0,readiness_ms:0,scroll_wait_ms:0,reads:0,navigations:0};const began=clock();
   const validate=frame=>{
     if(frame.login)fail('not_logged_in');if(frame.verification)fail('verification_required');if(frame.blocked)fail('search_restricted');
@@ -124,14 +149,29 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
   const identityOf=frame=>{const raw=frame.identity??{};
     const anonymous=Number.isFinite(raw.visibility_limited)?raw.visibility_limited:Number(frame.anonymous_count)||0;
     const unresolved=Number.isFinite(raw.unresolved)?raw.unresolved:0;
-    return {identified:frame.results.length,visibility_limited:anonymous,unresolved,cards:Number.isFinite(raw.cards)?raw.cards:frame.results.length+anonymous};
+    const referenced=frame.results.filter(row=>row.identity_status==='unresolved').length;
+    return {identified:frame.results.length-referenced,referenced,visibility_limited:Math.max(0,anonymous-referenced),unresolved,cards:Number.isFinite(raw.cards)?raw.cards:frame.results.length+Math.max(0,anonymous-referenced)};
   };
-  const observe=async()=>{timing.reads++;const frame=validate(await read());
+  const observe=async()=>{timing.reads++;const frame=structuredClone(validate(await read()));
+    for(const row of frame.results){
+      const reference=profileReferenceFromKeys(row.component_keys??[]);
+      if(reference)row.profile_reference=reference.id;
+      delete row.component_keys;
+    }
+    for(const card of frame.unresolved_references??[]){
+      const reference=profileReferenceFromKeys(card.component_keys??[]);
+      if(reference){
+        const source={...reference,rawLines:card.rawLines,source_url:frame.url,page,observed_at:new Date().toISOString()};
+        references.set(reference.id,source);
+        frame.results.push({profileId:reference.id,profile_reference:reference.id,profileUrl:reference.lookup_url,identity_status:'unresolved',rawName:card.rawName??'LinkedIn Member',rawLines:card.rawLines??[],openToWork:card.openToWork,source_url:frame.url,observed_at:source.observed_at});
+      }
+    }
     const observed=pageObservations.get(page)??{page,ids:new Set()};
     for(const row of frame.results)observed.ids.add(row.profileId);
     const identity=identityOf(frame);
     observed.anonymous_people=Math.max(observed.anonymous_people??0,identity.visibility_limited);
     observed.named_people=Math.max(observed.named_people??0,identity.identified);
+    observed.referenced_people=Math.max(observed.referenced_people??0,identity.referenced);
     observed.unresolved_cards=Math.max(observed.unresolved_cards??0,identity.unresolved);
     observed.cards_inspected=Math.max(observed.cards_inspected??0,identity.cards);
     observed.next_exists=frame.pagination?.nextExists??null;observed.next_enabled=frame.pagination?.nextEnabled??null;
@@ -183,7 +223,14 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
         const ids=frame.results.map(r=>r.profileId);
         for(const row of frame.results){
           if(typeof row.profileId!=='string'||!row.profileId||typeof row.profileUrl!=='string'||row.profileUrl!=='https://www.linkedin.com/in/'+row.profileId+'/')fail('invalid_search_response');
-          if(!seen.has(row.profileId)){if(results.length>=limit)break;seen.add(row.profileId);results.push(row);}
+          if(!rowKeys(row).some(key=>seen.has(key))){
+            if(results.length>=limit)break;
+            results.push(row);
+          }else{
+            const index=results.findIndex(existing=>rowKeys(existing).some(key=>rowKeys(row).includes(key)));
+            if(index>=0 && row.identity_status!=='unresolved')results[index]={...results[index],...row,identity_status:'named'};
+          }
+          for(const key of rowKeys(row))seen.add(key);
         }
         cardState=identityOf(frame);
         // Unresolved cards are counted and reported, but they do not stop the page:
@@ -192,7 +239,7 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
         // Under 'continue', stop scrolling so virtualised anonymous cards are not replaced before page advance.
         if(cardState.visibility_limited>0)break;
         if(results.length>=limit){
-          const unread=frame.results.some(row=>!seen.has(row.profileId));
+          const unread=frame.results.some(row=>!rowKeys(row).some(key=>seen.has(key)));
           if(unread){pendingIds=ids;stop='result_limit';}
           else if(frame.pagination?.nextExists&&frame.pagination.nextEnabled){page++;stop='result_limit';}
           else if(frame.pagination?.nextExists&&!frame.pagination.nextEnabled){complete=true;stop='results_exhausted';}
@@ -201,7 +248,10 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
         }
         const bottom=frame.scroll&&frame.scroll.top+frame.scroll.height>=frame.scroll.total-3;
         if((bottom||frame.pagination?.nextInViewport)&&!frame.loading)break;
-        if(frame.scroll?.top===priorTop&&!frame.loading&&idle>=1)fail('page_not_fully_observed');
+        if(frame.scroll?.top===priorTop&&!frame.loading&&idle>=1){
+          if(frame.pagination?.nextExists&&frame.pagination.nextEnabled){incompletePages.push(page);break;}
+          fail('page_not_fully_observed');
+        }
         priorTop=frame.scroll?.top;
         await scroll();scrollRounds++;
         const start=clock();let newer;
@@ -228,7 +278,7 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
         if(repeated){complete=false;stop='no_new_people';break;}
         page++;
         if(onCheckpoint){
-          try{await onCheckpoint(structuredClone({page,results,query_fingerprint:fingerprint,page_ids:null,anonymous_policy:anonymousPolicy}));}
+          try{await onCheckpoint(structuredClone({page,results,unresolved_references:pendingReferences(),query_fingerprint:fingerprint,page_ids:null,anonymous_policy:anonymousPolicy}));}
           catch{fail('checkpoint_write_failed');}
         }
         if(maxPages!==undefined&&pagesRead>=maxPages){stop='page_limit';break;}
@@ -241,7 +291,7 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
       if(repeated){stop='no_new_people';break;}
       page++;
       if(onCheckpoint){
-        try{await onCheckpoint(structuredClone({page,results,query_fingerprint:fingerprint,page_ids:null,anonymous_policy:anonymousPolicy}));}
+        try{await onCheckpoint(structuredClone({page,results,unresolved_references:pendingReferences(),query_fingerprint:fingerprint,page_ids:null,anonymous_policy:anonymousPolicy}));}
         catch{fail('checkpoint_write_failed');}
       }
       if(maxPages!==undefined&&pagesRead>=maxPages){stop='page_limit';break;}
@@ -255,14 +305,14 @@ export async function collectOrdinarySearch({read,navigate,scroll,searchUrl,limi
   const sum=key=>pageObservationsList.reduce((total,page)=>total+(page[key]??0),0);
   // Unresolved cards never remove readable people, but they always keep the run partial.
   const unresolvedTotal=sum('unresolved_cards');
-  if(unresolvedTotal>0)complete=false;
+  if(unresolvedTotal>0||incompletePages.length>0)complete=false;
   // Card counts describe this run only; collected_total also includes people carried by a resume cursor.
-  const identitySummary={cards_inspected:sum('cards_inspected'),named_cards:sum('named_people'),visibility_limited_cards:sum('anonymous_people'),unresolved_cards:sum('unresolved_cards'),collected_total:results.length,scope:'per_run_cards_with_cumulative_total',cross_page_dedupe:'named_only',anonymous_scope:'Anonymous cards have no stable profile identifier; counts are page observations and are not deduplicated across pages.',anonymous_policy:anonymousPolicy};
+  const identitySummary={cards_inspected:sum('cards_inspected'),named_cards:sum('named_people'),visibility_limited_cards:sum('anonymous_people'),unresolved_cards:sum('unresolved_cards'),collected_total:results.length,scope:'per_run_cards_with_cumulative_total',referenced_anonymous_cards:sum('referenced_people'),cross_page_dedupe:'profile_reference_or_url',anonymous_scope:'Cards with a unique ACo reference are collected and deduplicated; anonymous cards without one remain page observations.',anonymous_policy:anonymousPolicy};
   // A cursor is only useful when there is a readable next page or unread cards on this page.
   // Cursors after "no next page", "no new people" or "pagination unavailable" mislead callers
   // into rereading the same page, so those terminal stops never expose one.
   const lastObserved=pageObservationsList.at(-1);
   const resumable=!complete&&!interruption&&!['visibility_limited_pagination_end','no_new_people','pagination_unavailable'].includes(stop)&&Boolean(pendingIds||(lastObserved?.next_exists&&lastObserved?.next_enabled));
-  return {results,page_observations:pageObservationsList,identity_summary:identitySummary,filter_observations:[...filterObservations.values()],new_count:results.length-(previous?.results?.length??0),returned_count:results.length,pages_viewed:pagesRead,scroll_rounds:scrollRounds,stop_reason:stop,completeness:complete?'complete':'partial',truncated:!complete,interruption,
-    query_fingerprint:fingerprint,timing:{...timing,total_ms:clock()-began},resume:resumable?{page,results,query_fingerprint:fingerprint,page_ids:pendingIds,anonymous_policy:anonymousPolicy}:null};
+  return {results,unresolved_references:pendingReferences(),observation_warnings:incompletePages.map(page=>({page,code:'page_not_fully_observed',action:'continued_to_verified_next_page',coverage:'partial'})),page_observations:pageObservationsList,identity_summary:identitySummary,filter_observations:[...filterObservations.values()],new_count:results.length-(previous?.results?.length??0),returned_count:results.length,pages_viewed:pagesRead,scroll_rounds:scrollRounds,stop_reason:stop,completeness:complete?'complete':'partial',truncated:!complete,interruption,
+    query_fingerprint:fingerprint,timing:{...timing,total_ms:clock()-began},resume:resumable?{page,results,unresolved_references:pendingReferences(),query_fingerprint:fingerprint,page_ids:pendingIds,anonymous_policy:anonymousPolicy}:null};
 }

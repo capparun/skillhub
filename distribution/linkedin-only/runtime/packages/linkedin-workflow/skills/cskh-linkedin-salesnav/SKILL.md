@@ -5,6 +5,8 @@ description: 通过独立 SalesNav CLI 检查指定 Chrome Profile 的身份和�
 
 # Sales Navigator
 
+实际在 LinkedIn 搜人或搜公司前，准备全部完成后，在当前对话单独展示[搜索执行确认表](../cskh-linkedin/references/search-brief.md)，用户确认该表后才可搜索。JBF 的确认仅用于岗位画像。专项直达、验证实测与接手已有任务同样适用。
+
 本插件不依赖 Align。大模型理解需求、选择查询策略、判断匹配程度和组织报告；平台交互只通过本插件 CLI。业务执行中禁止临时 browser click/eval 兜底。
 
 从本文件所在目录执行 `node ../../src/cli.mjs <command> <JSON>`。完整接口见 ../../README.md。通过安全 argv 传递 JSON，不把用户输入插进 shell 字符串。先调用无参数 `capabilities` 获得当前输入字段和操作目录，再按实际返回使用接口。
@@ -157,3 +159,5 @@ HTML 默认只展示业务摘要、关键数字、公司资料、推荐理由、
 ## 人员列表默认覆盖
 
 人员发现任务沿用 [统一入口的默认列表覆盖规则](../cskh-linkedin/SKILL.md#人员发现默认列表覆盖至少-200-人)：未另行指定时，跨查询至少读取 200 位去重人员的列表资料；最终合格数量、详情读取量与执行预算分别处理。公司查询及固定名单核实不适用；结果不足须说明原因，单批结束不代表完成。
+
+200 人审阅沿用 [搜索执行确认表](../cskh-linkedin/references/search-brief.md) 的授权渠道、首批校准、跨批进度和账号暂停规则。

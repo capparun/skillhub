@@ -58,7 +58,7 @@ test('real gateway child timeout preserves task checkpoint without returning suc
    }
   `);
   const request={provider:'linkedin',operation:'person.search',account:{profile:'fixture-'+Date.now(),expected_identity:'Fixture',expected_profile_url:'https://www.linkedin.com/in/fixture/'},input:{keyword:'engineer',limit:20,max_pages:2}};
-  const result=await taskExecute({...input,operation_id:'timeout',request},{linkedinEntry:fixture,profileLockRoot:join(directory,'profile-locks')});
+  const result=await taskExecute({...input,operation_id:'timeout',request},{linkedinEntry:fixture,listProfiles:async()=>({profiles:[{contextId:request.account.profile,connected:true}]}),profileLockRoot:join(directory,'profile-locks')});
   assert.equal(result.status,'blocked');assert.equal(result.error.code,'execution_outcome_unknown');
   const recovery=await taskRecovery(input);
   assert.equal(recovery.search_checkpoints.length,1);

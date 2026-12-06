@@ -1,7 +1,9 @@
+import {validateResolvedProfile} from '../../../hunter-linkedin/lib/profile-reference.js';
+import {createTransport} from '../opencli.mjs';
 import {lockOwner,inspectLock,recoverLock} from '../lock-health.mjs';
 import {entityPresentation,reportColumns} from './presentation.mjs';
 import {checkBudget,summarizeCoverage} from './task-policy.mjs';
-import {mkdir,readFile,writeFile,open,unlink} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,open,unlink,rename} from 'node:fs/promises';
 import {resolve,join,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {validateTask,compile,execute} from './gateway.mjs';
@@ -25,7 +27,7 @@ export async function taskExecute(input,options={}){
  compile(input.request,options);
 
  const expected=record.task.intent==='company_discovery'?'company':record.task.intent==='people_discovery'?'person':null;
- if(expected && /^(company|person)\.(search|read|experience|projects)$/.test(input.request.operation)&&!input.request.operation.startsWith(expected+'.'))fail('task_operation_mismatch');
+ if(expected && /^(company|person)\.(search|read|experience|projects|education)$/.test(input.request.operation)&&!input.request.operation.startsWith(expected+'.'))fail('task_operation_mismatch');
  if(expected && input.request.operation==='operations.batch'){
   const permitted=expected==='company'?['account-search','account-read']:['lead-search','lead-read'];
   if(!Array.isArray(input.request.input.operations)||input.request.input.operations.some(o=>!permitted.includes(o.command)))fail('task_operation_mismatch');
@@ -34,8 +36,10 @@ export async function taskExecute(input,options={}){
  return runLocked(dir,async()=>{
   const prefix=join(dir,operationId),fingerprint=hash(input.request);
   const bindingPath=join(dir,'account.json');
+  // Custom executors own their transport; production always checks the live bridge before binding.
+  let needsBinding=false;
   try{const binding=await load(bindingPath);if(hash(binding)!==hash(input.request.account))fail('task_account_mismatch');}
-  catch(e){if(e.code!=='ENOENT')throw e;await save(bindingPath,input.request.account);}
+  catch(e){if(e.code!=='ENOENT')throw e;needsBinding=true;}
   try{const prior=await load(prefix+'.planned.json');if(prior.fingerprint!==fingerprint)fail('operation_id_conflict');
    try{return {...await load(prefix+'.result.json'),replayed:true};}catch(e){if(e.code!=='ENOENT')throw e;fail('operation_outcome_unknown');}
   }catch(e){if(e.code!=='ENOENT')throw e;}
@@ -44,6 +48,8 @@ export async function taskExecute(input,options={}){
   if(max!==undefined && (!Number.isInteger(max)||max<1))fail('invalid_budget');
   if(max!==undefined && current.operations.length>=max)fail('task_budget_exhausted');
   const budget=checkBudget(record,current.operations,input.request);
+  if(options.listProfiles || !options.execute) await validateConnectedTaskProfile(input.request.account,(options.listProfiles??(()=>createTransport().profiles())));
+
   // Derive a runtime hint from the newest persisted SalesNav receipt. The adapter
   // still validates account, connection generation, expiry and fresh identity.
   // Never scan past a newer failed/unknown operation to resurrect stale access.
@@ -66,8 +72,40 @@ export async function taskExecute(input,options={}){
   }
   await save(prefix+'.planned.json',{task_fingerprint:record.fingerprint,fingerprint,request:input.request,effective_request:effectiveRequest,checkpoint_directory:prefix+'.checkpoints',sequence:current.operations.length+1,status:'dispatched',continuation:options[heldLock]===dir&&options.continuation===true,time:new Date().toISOString()});
   let result;try{result=await (options.execute??execute)(effectiveRequest,{...options,timeoutMs:budget.remaining_ms,checkpointDirectory:prefix+'.checkpoints'});}catch(e){result={status:'blocked',error:{code:e.code??'execution_outcome_unknown'},qualification:'not_evaluated'};}
-  await save(prefix+'.result.json',result);return result;
+  await save(prefix+'.result.json',result);
+  if(needsBinding && ['completed','partial'].includes(result.status)) await save(bindingPath,input.request.account);
+  return result;
  });
+}
+function mergeResolvedPeople(entities, listedPeople) {
+ const targets=new Map();
+ for(const entity of entities.values()){
+  for(const observation of entity.observations){
+   const row=observation.row;
+   const evidence=row.identity_resolution;
+   const reference=row.profile_reference;
+   if(observation.provider!=='linkedin'||!/^ACo[A-Za-z0-9_-]+$/.test(reference??''))continue;
+   const alias=`https://www.linkedin.com/in/${reference}`;
+   const target=entity.key;
+   if(!target.startsWith('https://www.linkedin.com/in/')||target===alias)continue;
+   // A detail redirect must carry the verified top-card binding. Search rows may
+   // directly expose both the card reference and the ordinary public link.
+   if(evidence && (!validateResolvedProfile({id:reference,lookup_url:alias+'/'},evidence)||evidence.url.replace(/\/$/,'')!==target))continue;
+   if(!evidence && row.identity_status!=='named')continue;
+   const choices=targets.get(alias)??new Set();choices.add(target);targets.set(alias,choices);
+  }
+ }
+ for(const [alias,choices] of targets){
+  if(choices.size!==1||!entities.has(alias))continue;
+  const [key]=choices;
+  const source=entities.get(alias),target=entities.get(key);
+  if(!target)continue;
+  target.observations.push(...source.observations);
+  target.aliases=[...new Set([...(target.aliases??[]),alias])];
+  target.observations.sort((a,b)=>a.observed_at.localeCompare(b.observed_at));
+  entities.delete(alias);
+  if(listedPeople.delete(alias))listedPeople.add(key);
+ }
 }
 export async function taskStatus(input){
  const {dir,record}=await taskAt(input);const {readdir}=await import('node:fs/promises');const names=await readdir(dir);const operations=[];const entities=new Map();const listedPeople=new Set();const receipts=[];
@@ -86,6 +124,7 @@ export async function taskStatus(input){
    const current=entities.get(key)??{key,name:row.name??'',url:url??'',observations:[]};if(row.name)current.name=row.name;current.observations.push({operation_id,provider:planned.request.provider,observed_at:row.observed_at??group.checked_at??planned.time,row});entities.set(key,current);
   }}
  }
+ mergeResolvedPeople(entities,listedPeople);
  const resolutions=[];
  for(const file of names.filter(n=>n.endsWith('.resolution.json'))) resolutions.push(await load(join(dir,file)));
  for(const op of operations)op.resolved_by=resolutions.find(r=>r.operation_id===op.operation_id)?.replacement_id??null;
@@ -222,7 +261,8 @@ export async function taskRecovery(input){
   }
  }
  checkpoints.sort((a,b)=>b.saved_at-a.saved_at||b.next_page-a.next_page);
- const completed=state.entities.filter(e=>e.observations.some(o=>o.row.fields?.current_roles));
+ const completedReads=new Set(state.operations.filter(op=>op.request.operation==='person.read'&&op.status==='completed').map(op=>op.operation_id));
+ const completed=state.entities.filter(e=>e.observations.some(o=>o.row.fields?.current_roles||(completedReads.has(o.operation_id)&&o.row.name&&o.row.url)));
  const done=new Set(completed.map(e=>e.key));
  return {task_id:state.task.task_id,status:checkpointErrors.length||state.operations.some(o=>o.interruption||['blocked','unknown'].includes(o.status))?'diagnosis_required':'ready_for_planning',dispatched:false,search_checkpoints:checkpoints,checkpoint_errors:checkpointErrors,completed:completed.map(e=>({key:e.key,name:e.name,url:e.url})),pending:state.entities.filter(e=>!done.has(e.key)).map(e=>({key:e.key,name:e.name,url:e.url})),interruptions:state.operations.filter(o=>o.interruption||['blocked','unknown'].includes(o.status)).map(o=>({operation_id:o.operation_id,error:o.error,interruption:o.interruption})),instruction:'Preserve completed details. Diagnose interruptions before planning a new bounded operation; no automatic retry.'};
 }
@@ -263,3 +303,34 @@ export async function taskContinue(input,options={}){
 
 export async function taskLockInspect(input){const {dir}=await taskAt(input);return inspectLock(join(dir,'.task.lock'));}
 export async function taskLockRecover(input){const {dir}=await taskAt(input);return recoverLock(join(dir,'.task.lock'),input);}
+
+export async function validateConnectedTaskProfile(account,listProfiles){
+ let inventory;try{inventory=await listProfiles();}catch{fail('task_profile_inventory_unavailable');}
+ if(inventory?.daemonRunning===false)fail('task_bridge_service_unavailable');
+ const rows=Array.isArray(inventory?.profiles)?inventory.profiles:null;
+ if(!rows)fail('task_profile_inventory_invalid');
+ const matches=rows.filter(p=>p.contextId===account.profile);
+ if(matches.length!==1)throw Object.assign(new Error('account.profile must be a Chrome bridge contextId from profile list, not a LinkedIn public_id'),{code:'task_profile_not_found'});
+ if(matches[0].connected!==true)fail('task_profile_disconnected');
+ return true;
+}
+
+export async function taskAccountRebind(input,options={}){
+ const {dir}=await taskAt(input);
+ if(input.confirm!==true || !input.expected_account || !input.account)fail('task_rebind_confirmation_required');
+ compile({provider:'linkedin',operation:'account.inspect',account:input.account,input:{}},options);
+ return lock(dir,async()=>{
+  const bindingPath=join(dir,'account.json'),old=await load(bindingPath);
+  if(hash(old)!==hash(input.expected_account))fail('task_binding_changed');
+  const state=await taskStatus(input);
+  if(state.operations.some(o=>o.status!=='blocked'||!['identity_unconfirmed','account_unconfirmed','task_profile_not_found','task_profile_disconnected'].includes(o.error?.code)))fail('task_rebind_evidence_requires_new_task');
+  await validateConnectedTaskProfile(input.account,options.listProfiles??(()=>createTransport().profiles()));
+  const check=await (options.execute??execute)({provider:'linkedin',operation:'account.inspect',account:input.account,input:{}},options);
+  if(check.status!=='completed')fail('task_rebind_identity_unconfirmed');
+  const backup=join(dir,'account.backup-'+Date.now()+'-'+createHash('sha256').update(JSON.stringify(old)).digest('hex').slice(0,8)+'.json');
+  await save(backup+'.rebind.json',{old_account:old,new_account:input.account,time:new Date().toISOString(),identity_check:check.status,prior_operations:state.operations.map(o=>o.operation_id)});
+  await rename(bindingPath,backup);
+  try{await save(bindingPath,input.account);}catch(error){await rename(backup,bindingPath);throw error;}
+  return {status:'rebound',backup,account:input.account,prior_evidence_reassigned:false};
+ });
+}

@@ -3,11 +3,11 @@
 export const PACING_PRESETS = {
   steady: {
     label: '稳健档',
-    gapMs: [25000, 45000],
+    gapMs: [5000, 15000],
     groupEvery: [6, 10],
-    groupPauseMs: [90000, 150000],
+    groupPauseMs: [20000, 30000],
     restEvery: [25, 30],
-    restPauseMs: [300000, 480000],
+    restPauseMs: [60000, 90000],
   },
   conservative: {
     label: '保守档',
@@ -37,13 +37,14 @@ const between = (range, random) => {
  * The gap is jittered, and every few profiles a longer pause is inserted so the
  * request stream does not form a fixed machine cadence.
  */
-export function createPacer({ preset = 'steady', random = Math.random } = {}) {
+export function createPacer({ preset = 'steady', random = Math.random, schedule } = {}) {
   const config = PACING_PRESETS[preset] ?? PACING_PRESETS.steady;
-  const groupEvery = between(config.groupEvery, random);
-  const restEvery = Math.max(groupEvery + 1, between(config.restEvery, random));
+  const groupEvery = schedule?.groupEvery ?? between(config.groupEvery, random);
+  const restEvery = schedule?.restEvery ?? Math.max(groupEvery + 1, between(config.restEvery, random));
   return {
     preset,
     config,
+    schedule: {groupEvery,restEvery},
     // index is the 0-based position of the profile about to be read; the first one has no wait.
     delayBefore(index) {
       if (index <= 0) return { ms: 0, kind: 'none' };

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {updateSource,compareProductVersions,assertUpdatePackage} from './update-source.mjs';
 import {findPackageRoot} from './package-root.mjs';
 // Hunter 客户包更新:比对远端版本 → 授权 → 下载校验 → 备份 → 覆盖安装 → 诊断。
 // 通常从固定位置运行: node ~/.hunter/packages/<product>/update.mjs
@@ -12,6 +13,13 @@ import { runInvocation, spawnInvocation } from './process-distribution.mjs';
 import { getArg as getTargetArg, findDanglingPluginRegistrations, inferStateRootFromUpdater, resolveInstallTargets } from './target-distribution.mjs';
 
 const argv = process.argv.slice(2);
+const outcomePath = process.env.HUNTER_UPDATE_OUTCOME;
+const outcome = {stage: 'receipt'};
+function report(stage, fields = {}) {
+  if (!outcomePath) return;
+  Object.assign(outcome, fields, {stage});
+  fs.writeFileSync(outcomePath, JSON.stringify(outcome), {encoding:'utf8', mode:0o600});
+}
 const initialTargets = resolveInstallTargets(argv);
 const scriptPath = fileURLToPath(import.meta.url);
 
@@ -46,15 +54,15 @@ const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
 const targets = resolveInstallTargets([
   '--agent', record.agent ?? initialTargets.requestedAgent,
   '--project-dir', record.projectDir ?? initialTargets.projectDir,
-  ...(record.skillTargets?.[0] ? ['--skills-dir', record.skillTargets[0]] : []),
+  ...(record.skillTargets ?? []).flatMap(target=>['--skills-dir',target]),
   '--state-dir', record.stateTarget ?? stateRoot,
 ]);
-if (!record.serverUrl) {
-  console.error('安装记录缺少分发站地址,无法检查更新。');
-  process.exit(1);
-}
+const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(scriptPath),'distribution.json'),'utf8'));
+if (manifest.product !== product || record.product !== product) throw new Error('安装回执与产品清单不一致，停止检查。');
+Object.assign(record, updateSource({previous:record,manifest}));
 
 // 1. 查询最新版本(15 秒超时 + 重试 1 次;5 秒在网络抖动/代理下频繁误杀,故障报告 8.3)
+report('check', {currentVersion: record.version});
 let latest = null;
 let lastCheckError = null;
 for (let attempt = 0; attempt < 2 && !latest; attempt += 1) {
@@ -75,22 +83,30 @@ if (!latest) {
   process.exit(1);
 }
 
-if (!semverGt(latest.version, record.version)) {
-  console.log(`${product} 已是最新版本 v${record.version}。`);
+const versionState = compareProductVersions(record.version, latest.version);
+report('check', {latestVersion: latest.version});
+if (versionState !== 'update_available') {
+  report('check', {status:versionState});
+  console.log(versionState === 'local_newer'
+    ? `${product} 本地 v${record.version} 高于正式渠道 v${latest.version}；保留本地版本，不降级。`
+    : `${product} 已是最新版本 v${record.version}。`);
   process.exit(0);
 }
 console.log(`发现新版本: v${latest.version}(当前 v${record.version})`);
 if (argv.includes('--check')) {
+  report('check', {status:versionState});
   console.log('仅检查更新：未安装新版本。');
   process.exit(0);
 }
 
 // 2. 获取下载地址:付费商品走更新凭据授权,免费商品用公开地址
+report('authorize');
 let downloadUrl = latest.downloadUrl;
 let sha256 = latest.sha256;
 if (record.updateCredential) {
   const authResponse = await fetch(`${record.serverUrl}/api/updates/authorize`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ productSlug: product, credential: record.updateCredential }),
     signal: AbortSignal.timeout(5000),
@@ -101,11 +117,13 @@ if (record.updateCredential) {
     console.error('已安装版本仍可正常使用。');
     process.exit(1);
   }
+  if (authData?.release?.version !== latest.version) throw new Error('授权返回版本已变化；停止更新，请重新检查。');
   downloadUrl = authData.downloadUrl;
   sha256 = authData.release.sha256;
 }
 
 // 3. 下载并校验
+report('download');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hunter-update-'));
 const tgzPath = path.join(tmpDir, 'package.tar.gz');
 console.log('下载新版本...');
@@ -115,6 +133,7 @@ if (!downloadResponse.ok) {
   process.exit(1);
 }
 fs.writeFileSync(tgzPath, Buffer.from(await downloadResponse.arrayBuffer()));
+report('checksum');
 const actualSha = crypto.createHash('sha256').update(fs.readFileSync(tgzPath)).digest('hex');
 if (actualSha !== String(sha256).toLowerCase()) {
   console.error('安装包校验失败(与发布哈希不一致),已中止。已安装版本未改动。');
@@ -122,6 +141,7 @@ if (actualSha !== String(sha256).toLowerCase()) {
 }
 console.log('SHA-256 校验通过');
 
+report('extract');
 runInvocation({ command: 'tar', prefixArgs: [] }, ['-xzf', tgzPath, '-C', tmpDir]);
 const packageDir = findPackageRoot(tmpDir);
 if (!packageDir) {
@@ -131,7 +151,9 @@ if (!packageDir) {
 
 // 4. 备份当前 skills(按新包的 distribution.json 清单)
 const receipt = JSON.parse(fs.readFileSync(path.join(packageDir, 'distribution.json'), 'utf8'));
+assertUpdatePackage(receipt,product,latest.version);
 const skills = (receipt.skills ?? []).map(({ id }) => id);
+report('backup');
 const backupDir = path.join(targets.stateRoot, 'backups', new Date().toISOString().replace(/[:.]/g, '-'));
 const skillsRoots = targets.skillRoots;
 const backups = [];
@@ -158,17 +180,19 @@ const installArgs = [
 if (record.updateCredential) installArgs.push('--update-credential', record.updateCredential);
 installArgs.push('--agent', targets.detectedAgent ?? targets.requestedAgent);
 installArgs.push('--project-dir', targets.projectDir);
-installArgs.push('--skills-dir', targets.skillRoots[0]);
+installArgs.push(...targets.skillRoots.flatMap(target=>['--skills-dir',target]));
 installArgs.push('--state-dir', targets.stateRoot);
 
 const nodeInvocation = { command: process.execPath, prefixArgs: [] };
+report('install');
 const installResult = spawnInvocation(nodeInvocation, installArgs, { stdio: 'inherit' });
+if (installResult.status === 0) report('doctor');
 const doctorResult = installResult.status === 0
   ? spawnInvocation(nodeInvocation, [
     path.join(targets.stateRoot, 'packages', product, 'doctor.mjs'),
     '--agent', targets.detectedAgent ?? targets.requestedAgent,
     '--project-dir', targets.projectDir,
-    '--skills-dir', targets.skillRoots[0],
+    ...targets.skillRoots.flatMap(target=>['--skills-dir',target]),
     '--state-dir', targets.stateRoot,
   ], { stdio: 'inherit' })
   : installResult;
@@ -195,14 +219,6 @@ if (doctorResult.status !== 0) {
   process.exit(1);
 }
 
+report('complete', {status:'updated', doctor:'passed'});
 console.log(`\n✓ 已更新到 v${latest.version}`);
 
-function semverGt(a, b) {
-  const pa = String(a).split('.').map(Number);
-  const pb = String(b).split('.').map(Number);
-  for (let i = 0; i < 3; i += 1) {
-    if ((pa[i] || 0) > (pb[i] || 0)) return true;
-    if ((pa[i] || 0) < (pb[i] || 0)) return false;
-  }
-  return false;
-}

@@ -1,6 +1,11 @@
+import {stagePage, sectionResult, sectionOutput, observeSection, assertSectionPage, readUndatedExperience, readExperienceCards, mergeExperienceCards, partitionExperienceRows, recoverExperienceLocations} from './packages/hunter-linkedin/lib/section-read.js';
+import {observeExperience, assessExperience, readExperienceEmployer, selfEmploymentEvidence} from './packages/hunter-linkedin/lib/profile-evidence.js';
+import {profileContent} from './packages/hunter-linkedin/lib/profile-content.js';
+import {verifyProfileReference} from './packages/hunter-linkedin/lib/profile-reference-reader.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { cli, getRegistry } from '@jackwener/opencli/registry';
+import {withInboxRequestWait} from './packages/hunter-linkedin/lib/inbox-request-wait.js';
 
 // LinkedIn's 2026 UI scrolls main#workspace, not window. Keep this in our
 // pinned runtime so reinstalling OpenCLI does not erase the compatibility fix.
@@ -104,11 +109,16 @@ export async function installLinkedInCompatibility(packageRoot) {
     upstream('profile-read'), upstream('profile-experience'), upstream('profile-analytics'), upstream('shared'), upstream('posts-core'), upstream('post-analytics'),
   ]);
   await upstream('posts');
+  await upstream('inbox');
+  const originalInbox=getRegistry().get('linkedin/inbox');
+  if(!String(originalInbox?.func).includes('findMessagingApiUrl.toString()'))throw new Error('Pinned inbox locator contract changed');
+  // Preserve upstream session/navigation metadata; only bound locator polling.
+  cli({...originalInbox,func:withInboxRequestWait(originalInbox.func)});
   const register = (name, func, extra = {}) => {
     const original = getRegistry().get('linkedin/' + name);
     cli({...original, ...extra, siteSession:'persistent', navigateBefore:false, func});
   };
-  const openProfile = async (page, args) => {
+  const openProfile = async (page, args, observations) => {
     const url = profile.__test__.normalizeProfileReadUrl(args['profile-url']);
     await page.goto(url);
     await page.wait(5);
@@ -116,9 +126,12 @@ export async function installLinkedInCompatibility(packageRoot) {
     // Sections are virtualized: retain evidence at each scroll position rather
     // than reading only the last screen (which may have unmounted Analytics).
     let row = {};
+    let resolution = {};
     for (let step = 0; step < 11; step++) {
+      if (observations) observations.push(shared.unwrapEvaluateResult(await page.evaluate(observeExperience)));
       const snapshot = shared.unwrapEvaluateResult(await page.evaluate(readProfilePage));
       if (snapshot) {
+        if (!resolution.profile_url) resolution = await verifyProfileReference(page,url,snapshot);
         for (const [key,value] of Object.entries(snapshot)) {
           if (!value) continue;
           if (key === 'raw_analytics') row[key] = [...new Set([row[key],value].filter(Boolean).flatMap(text=>text.split('\n')))].join('\n');
@@ -129,11 +142,17 @@ export async function installLinkedInCompatibility(packageRoot) {
     }
     // Preserve upstream validation and shape; never turn a login/empty page into a profile.
     profile.__test__.normalizeProfile(row);
-    return row;
+    if(resolution.identity_resolution){
+      const finalUrl=shared.unwrapEvaluateResult(await page.evaluate(() => location.href));
+      if(finalUrl!==resolution.profile_url || row.profile_url!==resolution.profile_url || row.name!==resolution.name)throw Object.assign(new Error('Profile changed during reading'),{code:'profile_identity_mismatch'});
+    }
+    return {...row, requested_profile_url:resolution.requested_profile_url,profile_reference:resolution.profile_reference,identity_resolution:resolution.identity_resolution};
   };
   register('profile-read', async (page, args) => {
-    const row = await openProfile(page,args);
-    return [profile.__test__.normalizeProfile(row)];
+    const observations = process.env.HUNTER_PROFILE_EVIDENCE === '1' ? [] : undefined;
+    const row = await openProfile(page,args,observations);
+    const normalized = profile.__test__.normalizeProfile(row);
+    return [{...normalized,...profileContent(normalized),...(observations ? {experience_evidence:assessExperience(observations,normalized)} : {}),requested_profile_url:row.requested_profile_url,profile_reference:row.profile_reference,identity_resolution:row.identity_resolution}];
   });
   register('profile-analytics', async (page,args) => {
     const row = await openProfile(page,args);
@@ -141,6 +160,7 @@ export async function installLinkedInCompatibility(packageRoot) {
   });
   const originalExperience = getRegistry().get('linkedin/profile-experience');
   register('profile-experience', async (page,args) => {
+    page = stagePage(page);
     const url = experience.__test__.normalizeProfileUrl(args['profile-url']);
     let resolved = url;
     if (new URL(url).pathname === '/in/me/') {
@@ -152,19 +172,64 @@ export async function installLinkedInCompatibility(packageRoot) {
     const details = experience.__test__.profileExperienceUrl(resolved);
     await page.goto(details);
     await page.wait(5);
+    assertSectionPage(shared.unwrapEvaluateResult(await page.evaluate(observeSection)),details);
     await shared.assertLinkedInAuthenticated(page,'LinkedIn profile-experience');
     await loadVisibleContent(page,6);
+    const detailPage = shared.unwrapEvaluateResult(await page.evaluate(() => ({url:location.href, text:(document.querySelector('[aria-label="Primary content"]') || document.querySelector('main'))?.innerText || ''})));
+    const samePage = detailPage.url.split(/[?#]/)[0].replace(/\/$/,'') === details.replace(/\/$/,'');
+    if (!samePage) throw new Error('Experience page identity mismatch');
+    const evidence = process.env.HUNTER_PROFILE_EVIDENCE === '1' ? detailPage : null;
     const payload = shared.unwrapEvaluateResult(await page.evaluate(experience.__test__.buildExperienceExtractionScript()));
     if (!Array.isArray(payload?.experienceRows)) throw new Error('LinkedIn experience extraction returned malformed data');
-    const rows = payload.experienceRows.map(experience.__test__.normalizeExperience);
-    if (!rows.length) {
-      const {EmptyResultError} = await import('@jackwener/opencli/errors');
-      throw new EmptyResultError('linkedin profile-experience','No visible experience entries found.');
+    const undated=shared.unwrapEvaluateResult(await page.evaluate(readUndatedExperience));
+    let combined=[...payload.experienceRows];
+    for(const candidate of undated) {
+      if(!combined.some(row=>candidate.source_card_id ? row.source_card_id===candidate.source_card_id : row.title===candidate.title && row.company===candidate.company && !row.date_range)) combined.push(candidate);
     }
+    const cardRows=shared.unwrapEvaluateResult(await page.evaluate(readExperienceCards));
+    combined=mergeExperienceCards(combined,cardRows,resolved);
+    combined=recoverExperienceLocations(combined,detailPage.text);
+    const partition = partitionExperienceRows(combined, detailPage.text);
+    const rows = partition.items.map(row=>({...experience.__test__.normalizeExperience(row),...(row.source_card_id?{source_card_id:row.source_card_id}: {}),...(row.date_status?{date_status:row.date_status}: {}),...(row.evidence_header?{evidence_header:row.evidence_header}: {})}));
+    const observation={...shared.unwrapEvaluateResult(await page.evaluate(observeSection)),rejected_rows:partition.rejected,recovered_rows:combined.filter(row=>row.recovered_from).map(row=>({original:row.recovered_from,title:row.title,company:row.company,date_range:row.date_range,evidence_header:row.evidence_header}))};
+    assertSectionPage(observation,details);
+    if (!rows.length) return sectionOutput(sectionResult([],observation),args.diagnostics);
     // Upstream expands every skill/media dialog, which can exceed the 60s command
     // budget on normal profiles. Return visible evidence without opening overlays.
-    return rows.map((row,index)=>({...row,rank:index+1,total_count:rows.length,overlay_details:'not_expanded'}));
-  },{description:originalExperience.description + ' (visible entries; skill/media overlays are not expanded)',columns:[...originalExperience.columns,'overlay_details']});
+    const items = rows.map((row,index)=>{
+      const employer = readExperienceEmployer(row, detailPage.text);
+      row = employer.row;
+      const result = {...row,rank:index+1,total_count:rows.length,overlay_details:'not_expanded'};
+      if (evidence) {
+        const selfEmployed = selfEmploymentEvidence(row, evidence.text);
+        if (selfEmployed) {
+          result.experience_evidence = {same_page:samePage,...selfEmployed};
+          return result;
+        }
+        if(row.evidence_header){result.experience_evidence={same_page:samePage,page_excerpt:row.evidence_header,verdict:'fields_match'};return result;}
+        const clean = value => String(value || '').replace(/\s+/g,' ').trim();
+        const text = clean(evidence.text);
+        const values = [row.title,row.company,row.date_range].map(clean);
+        let start = values[0] ? text.indexOf(values[0]) : -1;
+        while (start >= 0 && !text.slice(start,start+280).includes(values[2])) start=text.indexOf(values[0],start+1);
+        const excerpt = start >= 0 ? text.slice(Math.max(0,start-120),start+360) : '';
+        if (employer.company_excerpt && employer.role_excerpt) {
+          result.experience_evidence = {
+            same_page: samePage,
+            company_excerpt: employer.company_excerpt,
+            role_excerpt: employer.role_excerpt,
+            page_excerpt: [employer.company_excerpt, employer.role_excerpt].join(' … '),
+            verdict: 'fields_match',
+          };
+          return result;
+        }
+        result.experience_evidence = {same_page:samePage,page_excerpt:excerpt,
+          verdict:samePage && values.every(value => value && excerpt.includes(value)) ? 'fields_match' : 'needs_comparison'};
+      }
+      return result;
+    });
+    return sectionOutput(sectionResult(items,observation),args.diagnostics);
+  },{args:[...originalExperience.args,{name:'diagnostics',type:'boolean',default:false,help:'Return items, status and observation diagnostics'}],description:originalExperience.description + ' (visible entries; skill/media overlays are not expanded)',columns:[...originalExperience.columns,'overlay_details']});
   const collectPosts = async (page,args) => {
     const limit=shared.parseLimit(args.limit,20,100);
     let url=profile.__test__.normalizeProfileReadUrl(args['profile-url']);

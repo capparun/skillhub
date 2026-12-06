@@ -7,6 +7,7 @@ import {
   verifyFirstMessageOutcome,
 } from './lib/first-message-safe.js';
 import { readJsonFile } from './lib/json-file.js';
+import { inspectMessageEntry } from './lib/message-entry.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const loadApproval = file => file ? readJsonFile(path.resolve(file)) : null;
@@ -26,6 +27,7 @@ async function inspectCompose(page) {
       .find(button => visible(button) && (button.textContent || '').trim() === 'Send');
     return {
       recipientName,
+      historyObserved: [...document.querySelectorAll('.msg-s-event-listitem, [id^="message-list-"] li')].some(visible),
       connectionDegree: /1st degree connection/i.test(degree) ? '1st degree connection' : '',
       pageText,
       editorVisible: Boolean(editor),
@@ -55,17 +57,14 @@ export async function executeFirstMessageSafe(page, args) {
   const request = prepareFirstMessageRequest({ ...args, approval: loadApproval(args.approval) });
   await page.goto(request.profileUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(1200);
-  const composeUrl = await page.evaluate(() => {
-    const link = [...document.querySelectorAll('a[href^="/messaging/compose/"]')]
-      .find(element => element.getClientRects().length && new URL(element.href).searchParams.has('recipient'));
-    if (!link) return '';
-    const url = new URL(link.href);
-    url.searchParams.delete('interop');
-    return url.href;
-  });
-  if (!composeUrl) throw new Error('目标主页没有可用的首次消息入口');
-
-  await page.goto(composeUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const entry = await page.evaluate(inspectMessageEntry, {profileUrl:request.profileUrl, expectedName:request.expectedName});
+  if (entry.status !== 'entry_observed') throw new Error(`消息入口核验失败: ${entry.status}`);
+  if (entry.route === 'existing_thread') return [{status:'existing_thread_requires_safe_send',threadUrl:entry.url,sent:false}];
+  await page.goto(entry.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  const currentUrl = await page.evaluate(() => location.href);
+  if (/^https:\/\/www\.linkedin\.com\/messaging\/thread\//.test(currentUrl)) {
+    return [{status:'existing_thread_requires_safe_send',threadUrl:currentUrl,sent:false}];
+  }
   let state = {};
   let validation = { valid: false, reason: 'compose_not_ready' };
   for (let attempt = 0; attempt < 12; attempt++) {
@@ -75,6 +74,8 @@ export async function executeFirstMessageSafe(page, args) {
     if (validation.valid || validation.reason === 'recipient_mismatch') break;
   }
   if (!validation.valid) throw new Error(`首次消息安全校验失败: ${validation.reason}`);
+
+  if (state.historyObserved) return [{status:'existing_thread_requires_safe_send',recipient:state.recipientName,sent:false,reason:'compose_contains_history'}];
 
   const editorSelector = '[contenteditable="true"][role="textbox"]';
   const input = await page.fillText(editorSelector, request.message);

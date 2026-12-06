@@ -2,7 +2,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { resolveOpencliInvocation, spawnInvocation, satisfiesOpencliVersion } from './process-distribution.mjs';
 import {
@@ -47,6 +46,12 @@ let failures = 0;
 const checks = [];
 
 check(`Node.js ${MINIMUM_NODE_VERSION}+`, supportsNodeVersion(process.version), process.version);
+
+let environment = null;
+if (process.platform === 'win32' || argv.includes('--linkedin-runtime')) {
+  const {inspectWindowsEnvironment}=await import('./runtime/windows-environment.mjs');
+  environment=await inspectWindowsEnvironment();
+}
 
 const needsOpencli = Boolean(receipt.requirements?.opencli)
   || (receipt.requirements?.plugins ?? []).length > 0
@@ -123,27 +128,20 @@ if (argv.includes('--linkedin-whoami')) {
   check('LinkedIn 登录态', identityResult.status === 0, identityText || '未登录');
 }
 
+const installationOk = failures === 0;
 if (argv.includes('--linkedin-runtime')) {
-  const daemonResult = spawn(opencli, ['daemon', 'status']);
-  const daemonText = `${daemonResult.stdout || ''}${daemonResult.stderr || ''}`.trim();
-  check('OpenCLI daemon 状态', daemonResult.status === 0 && /running/i.test(daemonText), daemonText || '未运行');
-
-  const daemonPort = Number(process.env.HUNTER_DAEMON_PORT || 19825);
-  const daemonReachable = Number.isInteger(daemonPort)
-    && daemonPort > 0
-    && daemonPort <= 65535
-    && await probeTcpPort('127.0.0.1', daemonPort);
-  check(
-    'OpenCLI daemon 端口可达',
-    daemonReachable,
-    daemonReachable ? `127.0.0.1:${daemonPort}` : `127.0.0.1:${daemonPort} 未监听；请运行 opencli daemon restart`,
-  );
+  check('LinkedIn browser runtime ready (account not checked)', environment?.runtime_ready === true, JSON.stringify(environment));
 }
 
 if (jsonOutput) {
   process.stdout.write(`${JSON.stringify({
     schemaVersion: 1,
     ok: failures === 0,
+    check_scope: argv.includes('--linkedin-runtime') ? 'installation_and_runtime' : 'installation',
+    installation_ok: installationOk,
+    runtime_ready: environment?.runtime_ready ?? null,
+    account_status: 'not_checked',
+    environment,
     platform: process.platform,
     agent: { requested: targets.requestedAgent, detected: targets.detectedAgent },
     targets: { skills: skillsRoots, state: targets.stateRoot },
@@ -152,7 +150,8 @@ if (jsonOutput) {
 } else if (failures > 0) {
   console.error(`\nHunter doctor: ${failures} 项未通过。`);
 } else {
-  console.log('\nHunter doctor: 全部通过。');
+  console.log('\nHunter doctor: installation checks passed; platform readiness is reported separately.');
+  console.log(`Browser runtime: ${environment ? environment.status : 'not_checked'}; account: not_checked.`);
 }
 
 if (!jsonOutput && failures === 0) await checkForUpdates();
@@ -227,21 +226,4 @@ function check(label, ok, detail = '') {
 
 function spawn(command, args, options) {
   return spawnInvocation(command, args, options);
-}
-
-function probeTcpPort(host, port, timeoutMs = 800) {
-  return new Promise((resolve) => {
-    const socket = net.createConnection({ host, port });
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve(result);
-    };
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(false));
-    socket.once('error', () => finish(false));
-  });
 }

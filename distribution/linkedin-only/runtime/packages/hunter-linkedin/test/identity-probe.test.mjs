@@ -11,3 +11,7 @@ test('identity targets still reject foreign origins, query strings and non-profi
  for(const bad of ['https://example.com/in/user/','https://www.linkedin.com/in/user/?trk=x','https://www.linkedin.com/feed/','https://www.linkedin.com/in/user/extra/'])
   assert.throws(()=>validateIdentityTarget(bad),{code:'invalid_identity_target'});
 });
+test('messaging identity check accepts only the landing page',()=>{
+ assert.equal(validateIdentityTarget('https://www.linkedin.com/messaging/'),'https://www.linkedin.com/messaging/');
+ for(const url of ['https://www.linkedin.com/messaging/thread/123/','https://www.linkedin.com/messaging/?x=1'])assert.throws(()=>validateIdentityTarget(url));
+});

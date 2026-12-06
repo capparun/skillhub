@@ -1,3 +1,4 @@
+import {captureCardEvidence,replaySearchCards} from './lib/search-card-evidence.js';
 import {validateOrdinaryFilters,ordinaryFilterContract} from './lib/ordinary-filter-contract.js';
 import { collectOrdinarySearch, inspectOrdinarySearchDOM, scrollOrdinarySearchDOM } from './lib/ordinary-search-collector.js';
 import {requestFingerprint,sessionBinding,readSearchCursor,writeSearchCursor,publishSearchCheckpoint} from './lib/ordinary-search-cursor.js';
@@ -417,8 +418,9 @@ function parseCardLines(headerLine, bodyLines) {
     if (cleaned.includes(`${num}rd+`) || cleaned.includes(`${num}度+`)) degree += '+';
   }
   const rest = bodyLines.map(line => line.replace(/^Current:\s*/i, '').trim()).filter(Boolean);
-  // 地点行通常是 "City, Region, Country" 形状的短行；取不到就退回第二行。
-  const locationLine = rest.find(line => line.length <= 80 && /^[^,]{1,40}(?:,\s*[^,]{1,30}){1,2}$/.test(line)) ?? rest[1] ?? '';
+  // Rendered order is headline then location. Never promote the headline merely
+  // because it contains a comma (e.g. "Ex-Amazon, Ex-BrowserStack").
+  const locationLine = rest[1] ?? '';
   const headlineLine = rest.find(line => line !== locationLine) ?? '';
   return { name, title: cleanTitleNoise(headlineLine), degree: normalizeDegree(degree), location: locationLine };
 }
@@ -936,7 +938,8 @@ cli({
     { name: 'limit', type: 'int', default: 20, help: '累计唯一列表人数目标（1–2500）；默认任务覆盖量由Skill提供。平台限制另行返回。' },
     { name: 'maxPages', type: 'int', required: false, help: '本次最多读取的真实页数（1–250），达到后返回续读游标；省略时按limit和平台终点停止' },
     { name: 'cursor', type: 'string', required: false, help: '上次返回的本地续读文件；须同账号、同查询，limit为新的累计目标' },
-    { name: 'anonymousPolicy', type: 'string', default: 'stop', help: '确认不可见身份卡片（如 LinkedIn Member）的处理策略：stop=保留具名结果后停止并诊断；continue=保留具名结果并继续后续页' },
+    { name: 'anonymousPolicy', type: 'string', default: 'stop', help: '无可靠标识的匿名卡片处理策略：stop=保留已识别结果后停止；continue=继续后续页。带唯一ACo标识的卡片自动保留为待解析候选人' },
+    { name: 'evidence', type: 'boolean', default: false, help: '保留本次卡片可见原始行与来源，仅供本地核对/离线回放' },
     { name: 'output', type: 'string', default: '', description: '输出 JSON 文件路径。默认保存到 ~/.hunter/channels/linkedin/linkedin-scout-result.json' },
     { name: 'skipTierCheck', type: 'boolean', default: true, description: '跳过 LinkedIn 账号档位与实际会话的校验（默认跳过，可用 --skipTierCheck false 开启）' },
   ],
@@ -1126,7 +1129,7 @@ cli({
       try{cursor=writeSearchCursor({directory:path.join(CONFIG_DIR,'search-cursors'),binding,requestKey,progress:{...collection.resume,base_url:baseUrl,ui_resolved:uiResolved}});}
       catch{collection.interruption={code:'checkpoint_write_failed'};collection.stop_reason='checkpoint_write_failed';}
     }
-    let allResults=collection.results.map(r=>{const parsed=parseLinkedInNameCard(r.rawLines?.length?r.rawLines.join('\n'):r.rawName);delete r.rawLines;return {...r,name:parsed.name,title:parsed.title,location:parsed.location,connectionDegree:parsed.degree,headline:parsed.title};});
+    let allResults=collection.results.map(r=>{const parsed=parseLinkedInNameCard(r.rawLines?.length?r.rawLines.join('\n'):r.rawName);const evidence=kwargs.evidence===true?captureCardEvidence(r):undefined;delete r.rawLines;return {...r,card_evidence:evidence,name:r.identity_status==='unresolved'?'':parsed.name,title:parsed.title,location:parsed.location,connectionDegree:parsed.degree,headline:parsed.title};});
     const beforeClientFilter=allResults.length;
     if(unknownLocations.length>0)allResults=allResults.filter(r=>!r.location||unknownLocations.some(loc=>r.location.includes(loc)));
 
@@ -1149,7 +1152,7 @@ cli({
     }
 
     // 统一 schema 输出
-    const previousIds=new Set((previous?.results??[]).map(row=>row.profileId));
+    const previousIds=new Set((previous?.results??[]).flatMap(row=>[row.profileId,row.profile_reference,row.profileUrl].filter(Boolean)));
     const result = {
       meta: buildScoutMeta({
         searchParams: { keyword, location, connection, currentCompany, pastCompany, school, industry, language, limit, anonymousPolicy },
@@ -1160,11 +1163,13 @@ cli({
       filter_contract:filterContract,
       filter_observations:collection.filter_observations,
       page_observations:collection.page_observations,
+      observation_warnings:collection.observation_warnings,
       identity_summary:collection.identity_summary,
+      unresolved_references:collection.unresolved_references,
       operation:'ordinary-people-search',
       query_fingerprint:collection.query_fingerprint,
       returned_count: allResults.length,
-      new_count: allResults.filter(row=>!previousIds.has(row.profileId)).length,
+      new_count: allResults.filter(row=>![row.profileId,row.profile_reference,row.profileUrl].filter(Boolean).some(key=>previousIds.has(key))).length,
       completeness: collection.completeness,
       truncated: collection.truncated,
       stop_reason: collection.stop_reason,
@@ -1175,12 +1180,18 @@ cli({
       timing:collection.timing,
       list_coverage:{unique_collected:beforeClientFilter,new_unique_collected:collection.new_count,client_filtered_out:beforeClientFilter-allResults.length},
       candidates: allResults.map((c, i) => ({
+        ...(c.card_evidence?{card_evidence:c.card_evidence}:{}),
         rank: i + 1,
         profileId: c.profileId,
+        profile_reference: c.profile_reference,
+        identity_status: c.identity_status ?? 'named',
+        source_url: c.source_url,
+        observed_at: c.observed_at,
         name: c.name,
         headline: c.headline || c.title || '',
         title: c.title || '',
         location: c.location || '',
+        openToWork: c.openToWork ?? {status:'unknown',source:c.profileUrl || '',observed_at:null,evidence:''},
         connectionDegree: normalizeDegree(c.connectionDegree),
         profileUrl: c.profileUrl || '',
         channel: 'linkedin',
@@ -1206,3 +1217,8 @@ export const __test__ = {
   parseLinkedInNameCard,
   applyResultLimit,
 };
+
+cli({site:'hunter-linkedin',name:'scout-replay',description:'只读本地scout留证回执并复用原解析器；不访问浏览器，不证明文件真实性',browser:false,access:'read',args:[{name:'input',type:'string',required:true,help:'本地scout JSON回执路径'}],func:async(args)=>{
+ const stat=fs.statSync(args.input);if(!stat.isFile()||stat.size>20*1024*1024)throw Object.assign(Error('Replay file must be <=20MB'),{code:'invalid_replay_file'});
+ return replaySearchCards(JSON.parse(fs.readFileSync(args.input,'utf8')),parseLinkedInNameCard);
+}});

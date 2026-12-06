@@ -135,6 +135,10 @@ function validateCurrentCapability(value, input) {
   if (input.route === 'first_message' && snapshot.candidate.messageEntry !== 'profile_button') {
     throw new Error(`执行前页面不再提供 Message: ${snapshot.candidate.messageEntry || 'unknown'}`);
   }
+  if (['first_message', 'existing_thread'].includes(input.route)
+    && !/^(?:[·•]\s*)?(?:1st(?: degree(?: connection)?)?|1\s*度(?:人脉)?|一度(?:人脉)?)$/i.test(String(snapshot.candidate.connectionDegree || '').trim())) {
+    throw new Error('普通消息执行前未确认一度关系；已有会话或 Message 按钮不能证明免费，不自动改用 InMail');
+  }
   if (input.route === 'existing_thread' && snapshot.session?.inboxAvailable !== true) {
     throw new Error('执行前消息入口不可用');
   }

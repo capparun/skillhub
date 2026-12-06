@@ -605,6 +605,81 @@
         "此为网关契约；直接CLI参数以当前命令help为准",
         "搜索limit为累计目标；max_pages仅是单次页数上限；页预算不代表已授权"
       ]
+    },
+    {
+      "provider": "linkedin",
+      "operation": "person.education",
+      "cli": "hunter-linkedin profile-education --diagnostics true",
+      "layer": "platform_operation",
+      "request": {
+        "required": [
+          "provider",
+          "operation",
+          "account",
+          "input"
+        ],
+        "account_required": [
+          "profile",
+          "expected_identity",
+          "expected_profile_url"
+        ],
+        "input": {
+          "required": [
+            "profile_url"
+          ],
+          "properties": {
+            "profile_url": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "output": {
+        "required": [
+          "schema_version",
+          "provider",
+          "operation",
+          "status",
+          "qualification",
+          "data",
+          "error",
+          "coverage",
+          "resume"
+        ],
+        "status": [
+          "completed",
+          "partial",
+          "blocked"
+        ],
+        "qualification": "not_evaluated",
+        "data_semantics": "教育详情items及逐栏目状态；空字符串不能证明无教育。observed_items_only不保证页面全部条目。"
+      },
+      "preconditions": [
+        "产品固定入口可用",
+        "已连接指定Profile且本人身份匹配",
+        "访问范围和预算已获准"
+      ],
+      "effects": [
+        "浏览器只读操作",
+        "搜索可能保存本地结果与游标"
+      ],
+      "errors": [
+        "identity_unconfirmed",
+        "unsupported_parameter",
+        "runtime_failure",
+        "execution_outcome_unknown",
+        "invalid_response"
+      ],
+      "retry": "结果未知时先诊断；搜索续读需同账号同条件的有效游标，不自动重跑",
+      "verification": {
+        "contract": "source_checked",
+        "live": "not_checked_for_this_candidate"
+      },
+      "notes": [
+        "此为网关契约；直接CLI参数以当前命令help为准",
+        "搜索limit为累计目标；max_pages仅是单次页数上限；页预算不代表已授权"
+      ]
     }
   ]
 }

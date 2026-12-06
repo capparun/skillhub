@@ -36,7 +36,7 @@ export async function runCommand(name, args = {}, execute = exec) {
   if (name === 'capabilities' && args.input !== undefined) throw fail('invalid_input', 'capabilities does not accept --input; use salesnav-capabilities for account-bound capability checks');
   let input;
   if (args.input !== undefined) {
-    try { input = JSON.parse(await readFile(args.input, 'utf8')); }
+    try { input = JSON.parse((await readFile(args.input, 'utf8')).replace(/^\uFEFF/,'')); }
     catch { throw fail('invalid_input', 'Cannot read a valid JSON input file'); }
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('invalid_input', 'Input must be a JSON object');
   } else if (!definition.optional) throw fail('invalid_input', '--input is required');
@@ -58,5 +58,6 @@ export async function runCommand(name, args = {}, execute = exec) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || typeof receipt.ok !== 'boolean') throw fail('invalid_response', 'LinkedIn runtime returned an invalid receipt');
   if (receipt.ok !== true) throw runtimeFailure(receipt.error);
   if (processFailed || !Object.hasOwn(receipt, 'data')) throw fail('invalid_response', 'LinkedIn runtime did not finish with a valid success receipt');
+  if(receipt.data?.status==='blocked')throw runtimeFailure(receipt.data.error??{code:'operation_blocked',message:'Operation blocked; inspect the task receipt before retrying'});
   return receipt.data;
 }

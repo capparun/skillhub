@@ -20,7 +20,7 @@ export function buildEducationExtractionScript() {
     const CHROME = /^(show all|show less|edit|delete|add education|back to profile|education|show credential|show media|see more|see less|←|\+)$/i;
     const DATE_RANGE = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\s*\d{4}\s*[–-]\s*(?:present|\d{4}|[a-z]{3,9}\s+\d{4})\b/i;
     const DEGREE = /\b(bachelor|master|mba|ph\.?d|doctor|associate|diploma|certificate|b\.?a|b\.?s|m\.?s|b\.?sc|m\.?sc|degree)\b/i;
-    const main = document.querySelector('main') || document.body;
+    const main = document.querySelector('[aria-label="Primary content"]') || document.querySelector('main') || document.body;
     // The details page does not always use an <h2> for the section title, so pick the
     // smallest node whose whole text is "Education".
     const heading = Array.from(main.querySelectorAll('h1, h2, h3, h4, span, div'))
@@ -59,6 +59,19 @@ export function buildEducationExtractionScript() {
         raw_text: lines.join(' | '),
       });
     }
+    // SDUI school header anchors preserve card boundaries even without dates/degree.
+    for (const anchor of section.querySelectorAll('a[href*="/school/"]')) {
+      const lines=Array.from(anchor.querySelectorAll('p')).map(p=>clean(p.innerText)).filter(Boolean);
+      if(!lines.length || lines.length>4)continue;
+      const school=lines[0],di=lines.findIndex(line=>DATE_RANGE.test(line)||/^(?:19|20)\d{2}$/.test(line));
+      const degree=lines[1] && di!==1 ? lines[1] : '';
+      const dateLine=di>=0?lines[di]:'',dateRange=dateLine.match(DATE_RANGE)?.[0]||dateLine;
+      if(rows.some(r=>r.school===school&&r.degree===degree&&r.date_range===dateRange))continue;
+      const [startDate='',endDate='']=DATE_RANGE.test(dateRange)?dateRange.split(/\s*[–-]\s*/).map(clean):[];
+      const parent=anchor.parentElement;
+      const description=Array.from(parent.children).filter(n=>n!==anchor&&!n.contains(anchor)).map(n=>clean(n.innerText)).join(' ');
+      rows.push({rank:rows.length+1,school,degree,date_range:dateRange,start_date:startDate,end_date:endDate,description,raw_text:lines.concat(description||[]).join(' | ')});
+    }
     // Some layouts render education rows without <li> containers; group lines as
     // school / degree / date range and stop at the next non-education block.
     if (rows.length === 0) {
@@ -72,7 +85,7 @@ export function buildEducationExtractionScript() {
         if (!DATE_RANGE.test(scoped[i])) continue;
         const school = scoped[i - 2];
         const degree = scoped[i - 1];
-        if (!school || !degree) continue;
+        if (!school || !degree || DATE_RANGE.test(school) || /^(activities|grade|skills)\b/i.test(school)) continue;
         const dateLine = scoped[i];
         const dateRange = dateLine.match(DATE_RANGE)?.[0] || dateLine;
         const [startDate = '', endDate = ''] = dateRange.split(/\s*[–-]\s*/).map(clean);
@@ -86,6 +99,21 @@ export function buildEducationExtractionScript() {
           description: '',
           raw_text: [school, degree, dateLine].join(' | '),
         });
+      }
+    }
+    // Undated SDUI education: accept only adjacent school/recognizable degree pairs.
+    // Keep absent dates absent; descriptive text must not become a school.
+    if (heading) {
+      const lines = linesOf(section);
+      const degreeLine = /^(?:B\.?A\.?|B\.?S\.?|BSc|BA|BS|BEd|M\.?A\.?|M\.?S\.?|MSc|MA|MS|MEd|MBA|PGCE|PGDE|PGCert|Ph\.?D\.?|EdD|Bachelor|Master|Doctor|Diploma|Certificate)\b/i;
+      for (let i = 1; i < lines.length; i++) {
+        const school=lines[i-1],degree=lines[i];
+        // Visible attachment captions are descriptions, not school/degree headers.
+        if (/\.(?:pdf|docx?|pptx?|xlsx?|jpe?g|png|webp)$/i.test(school) || /\.(?:pdf|docx?|pptx?|xlsx?|jpe?g|png|webp)$/i.test(degree))continue;
+        if (!degreeLine.test(degree) || degreeLine.test(school) || /^(activities|grade|skills|show |see |description)\b/i.test(school) || DATE_RANGE.test(school))continue;
+        if (rows.some(r=>r.school===school&&r.degree===degree) || DATE_RANGE.test(lines[i+1]||'') || /^(?:19|20)\d{2}$/.test(lines[i+1]||'') || seen.has(school+'::'+degree))continue;
+        seen.add(school+'::'+degree);
+        rows.push({rank:rows.length+1,school,degree,date_range:'',start_date:'',end_date:'',description:'',raw_text:[school,degree].join(' | ')});
       }
     }
     return {
@@ -115,6 +143,7 @@ export function normalizeEducationRows(payload) {
     items,
     text: clean(payload?.section_text) || items.map(row => row.raw_text).join(' | '),
     diagnostics: {
+      rejected_rows: rows.filter(row=>!clean(row?.school)).map(row=>({reason:'school_not_parsed',row})),
       heading_found: Boolean(payload?.heading_found),
       candidate_count: Number(payload?.candidate_count) || 0,
       section_text_length: Number(payload?.section_text_length) || 0,

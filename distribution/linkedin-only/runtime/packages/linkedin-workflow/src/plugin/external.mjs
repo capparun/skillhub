@@ -9,7 +9,7 @@ const fail=(code,message)=>Object.assign(new Error(message),{code});
 export async function externalPlan(name,args,environment=process.env){
  const c=externalCommands.find(x=>x.name===name);if(!c)throw fail('unsupported_command','Unknown command');
  if(!args.input||c.output_dir&&!args['output-dir'])throw fail('invalid_input','--input and the documented --output-dir are required');
- let data;try{data=JSON.parse(await readFile(args.input,'utf8'));}catch{throw fail('invalid_input','Input file must contain valid JSON');}
+ let data;try{data=JSON.parse((await readFile(args.input,'utf8')).replace(/^\uFEFF/,''));}catch{throw fail('invalid_input','Input file must contain valid JSON');}
  if(!data||typeof data!=='object'||Array.isArray(data))throw fail('invalid_input','Input must be an object');
  // Never replace the upstream approval gates or infer approval from plugin access.
  if(name==='execute-approved-outreach'&&data.execute!==true)throw fail('execution_not_approved','Input execute:true and upstream content/recipient approval are required');

@@ -19,7 +19,7 @@ test('page observations are returned alongside rows without additional browser r
 test('three people on a page with Next is a page-budget boundary, not exhaustion',async()=>{
  const url='https://www.linkedin.com/search/results/people/?keywords=designer';
  const result=await collectOrdinarySearch({searchUrl:url,limit:5,maxPages:1,read:async()=>({url,results:[1,2,3].map(n=>({profileId:'fixture'+n,profileUrl:'https://www.linkedin.com/in/fixture'+n+'/'})),pagination:{nextExists:true,nextEnabled:true},scroll:{top:529,height:696,total:1225}}),navigate:()=>assert.fail('must not exceed page budget'),scroll:()=>assert.fail('already at bottom')});
- assert.equal(result.returned_count,3);assert.equal(result.stop_reason,'page_limit');assert.equal(result.completeness,'partial');assert.deepEqual(result.page_observations,[{page:1,anonymous_people:0,named_people:3,unresolved_cards:0,cards_inspected:3,next_exists:true,next_enabled:true,observed_unique_people:3}]);assert.equal(result.resume.page,2);
+ assert.equal(result.returned_count,3);assert.equal(result.stop_reason,'page_limit');assert.equal(result.completeness,'partial');assert.deepEqual(result.page_observations,[{page:1,anonymous_people:0,named_people:3,referenced_people:0,unresolved_cards:0,cards_inspected:3,next_exists:true,next_enabled:true,observed_unique_people:3}]);assert.equal(result.resume.page,2);
 });
 
 test('rendered anonymous LinkedIn members are not mislabeled as render timeout or invented identities',async()=>{

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import {updateSource} from './update-source.mjs';
+import {installationTransaction} from './install-transaction.mjs';
+import {preflightSkills,replaceSkillSet,archiveLegacySkillBackups,retainedPath,preflightSkillMoves} from './skill-install.mjs';
 import {findPackageRoot} from './package-root.mjs';
 // Hunter 客户包装机:插件运行时 + Skills 安装。
 // 本地模式: 解压后在本目录执行  node install.mjs [--force]
@@ -15,12 +18,12 @@ import {
   runInvocation,
   spawnInvocation,
 } from './process-distribution.mjs';
-import { MINIMUM_NODE_VERSION, resolveInstallTargets, supportsNodeVersion } from './target-distribution.mjs';
+import { MINIMUM_NODE_VERSION, resolveInstallationTargets, supportsNodeVersion } from './target-distribution.mjs';
 
 const argv = process.argv.slice(2);
 
 if (argv.includes('--help') || argv.includes('-h')) {
-  process.stdout.write('Usage: node install.mjs [--preflight [--json] | --dry-run | --help] [--agent <name>] [--project-dir <path>] [--skills-dir <path>] [--state-dir <path>] [--product <slug>] [--version <version>] [--force]\n');
+  process.stdout.write('Usage: node install.mjs [--preflight [--json] | --dry-run | --help] [--agent <name>] [--project-dir <path>] [--skills-dir <path> ...] [--state-dir <path>] [--product <slug>] [--version <version>] [--force]\n');
   process.exit(0);
 }
 
@@ -159,7 +162,10 @@ if (!/^[a-z0-9][a-z0-9-]*$/.test(product ?? '') || typeof version !== 'string' |
   process.stderr.write('installation_identity_mismatch: product/version must match distribution.json; omit these flags to use the package identity.\n');
   process.exit(2);
 }
-const targets = resolveInstallTargets(argv);
+const targets = resolveInstallationTargets(argv,product);
+const priorPath = product ? path.join(targets.stateRoot, 'installations', `${product}.json`) : null;
+const previous = priorPath && fs.existsSync(priorPath) ? JSON.parse(fs.readFileSync(priorPath,'utf8')) : {};
+const source = product ? updateSource({explicit:getArg('--server'),previous,manifest:receipt}) : null;
 const skillsRoots = targets.skillRoots;
 const pluginRegistrations = (isolatedRuntime ? [] : plugins).map((name) => {
   const registrationPath = path.join(os.homedir(), '.opencli', 'plugins', name);
@@ -194,6 +200,7 @@ const plan = {
     'install-skills',
     'write-installation-receipt',
   ],
+  directoryMovePolicy:{windows_attempts:5,delays_ms:[200,600,1200,2000],overwrite:false,preflight:'fresh_empty_directory_only'},
   recommendedNextAction: 'node doctor.mjs',
 };
 
@@ -206,10 +213,39 @@ if (argv.includes('--preflight')) {
   process.exit(plan.node.ok ? 0 : 30);
 }
 
+if (process.platform === 'win32' && isolatedRuntime) {
+  const {inspectWindowsEnvironment} = await import('./runtime/windows-environment.mjs');
+  const environment=await inspectWindowsEnvironment();
+  console.log(JSON.stringify({stage:'windows-environment-preflight',...environment}));
+  if(environment.runtime_ready!==true) console.error('Browser runtime is not ready; installation may continue but does not imply browser readiness. Startup permissions were not checked.');
+}
+
 const force = argv.includes('--force');
+const logDirectory=path.join(targets.stateRoot,'installation-logs');
+fs.mkdirSync(logDirectory,{recursive:true});
+const logFile=path.join(logDirectory,`install-${Date.now()}-${crypto.randomUUID()}.jsonl`);
+const installStarted=Date.now();let stageStarted=installStarted;let currentStage='preflight';
+const moveOptions={onEvent:event=>installEvent('operation',event)};
+const transaction=installationTransaction(moveOptions);
+function installEvent(status,extra={}){
+ fs.appendFileSync(logFile,JSON.stringify({time:new Date().toISOString(),elapsed_ms:Date.now()-installStarted,stage_elapsed_ms:Date.now()-stageStarted,stage:currentStage,status,...extra})+'\n',{mode:0o600});
+}
+console.log(`安装日志：${logFile}`);
+process.on('uncaughtExceptionMonitor',error=>{try{installEvent('failed',{code:error.code??'installation_failed',message:error.message,rollback:transaction.rollback(),local_rollback:error.rollback??null,diagnostic:error.renameDiagnostic??null});}catch{}});
+process.on('exit',code=>{if(code!==0){try{installEvent('process-exit',{exit_code:code,rollback:transaction.rollback()});}catch{}}});
+function beginStage(name){installEvent('completed');currentStage=name;stageStarted=Date.now();installEvent('started');}
+installEvent('started');
+// Store only scope/version evidence, never credentials or the complete receipt.
+installEvent('snapshot',{event:'installation_targets_before',product,
+ previous:{version:previous.version??null,stateTarget:previous.stateTarget??null,skillTargets:previous.skillTargets??[]},
+ planned:{version,stateTarget:targets.stateRoot,skillTargets:skillsRoots}});
+preflightSkills(path.join(distributionRoot,'skills'),skillsRoots,skills,force);
+preflightSkillMoves(skillsRoots,moveOptions);
+console.log('安装阶段：Skill源文件与全部目标预检通过');
 let pluginRuntimeRoot = runtimeRoot;
 if (plugins.length > 0) {
   if (!fs.existsSync(runtimeRoot)) throw new Error('交付包缺少 runtime 目录');
+  beginStage('runtime-dependencies');
   runInvocation(resolveNpmInvocation(), [fs.existsSync(path.join(runtimeRoot,'package-lock.json')) ? 'ci' : 'install', '--omit=dev', '--no-audit', '--no-fund', ...(isolatedRuntime ? ['--ignore-scripts'] : [])], { cwd: runtimeRoot });
 
   if (product) {
@@ -220,17 +256,19 @@ if (plugins.length > 0) {
     // 旧 runtime 含数千文件:直接 rmSync 会被宿主(WorkBuddy 等)注入的
     // safe-delete shim 拦截(批量删除需人工确认,故障报告 8.2)。
     // 改名不触发删除守卫;旧目录尽力清理,失败仅提示不阻断安装。
-    const staleRuntime = rotateDirectory(pluginRuntimeRoot);
-    fs.cpSync(runtimeRoot, pluginRuntimeRoot, { recursive: true, verbatimSymlinks: true });
-    relinkRuntimeWorkspaces(pluginRuntimeRoot, receipt.runtime?.packages ?? []);
+    beginStage('runtime-copy');
+    const stagedRuntime=pluginRuntimeRoot+'.staging-'+crypto.randomUUID();
+    fs.cpSync(runtimeRoot,stagedRuntime,{recursive:true,verbatimSymlinks:true});
+    relinkRuntimeWorkspaces(stagedRuntime,receipt.runtime?.packages??[]);
+    if(!fs.existsSync(path.join(stagedRuntime,'opencli.mjs')))throw new Error('runtime_stage_invalid');
+    const staleRuntime=rotateDirectory(pluginRuntimeRoot);
+    try{fs.renameSync(stagedRuntime,pluginRuntimeRoot);}
+    catch(error){if(staleRuntime)fs.renameSync(staleRuntime,pluginRuntimeRoot);throw error;}
+    transaction.directory(pluginRuntimeRoot,staleRuntime);
+    relinkRuntimeWorkspaces(pluginRuntimeRoot,receipt.runtime?.packages??[]);
     console.log(`插件运行时已持久化到 ${pluginRuntimeRoot}`);
-    if (staleRuntime) {
-      try {
-        fs.rmSync(staleRuntime, { recursive: true, force: true });
-      } catch (error) {
-        console.warn(`警告: 旧版本运行时保留在 ${staleRuntime},自动清理失败(${error.message});可手动删除。`);
-      }
-    }
+    if(staleRuntime)console.log(`旧运行时备份已保留：${staleRuntime}`);
+
   }
 
   const opencli = resolveOpencliInvocation(pluginRuntimeRoot);
@@ -283,34 +321,35 @@ if (plugins.length > 0) {
 
 }
 
+beginStage('skills');
+const skillReplacements=[];
 for (const skillsRoot of skillsRoots) {
   fs.mkdirSync(skillsRoot, { recursive: true });
   for (const skill of skills) {
     const source = path.join(distributionRoot, 'skills', skill);
     const destination = path.join(skillsRoot, skill);
-    if (fs.existsSync(destination) && !force && !isHunterOwnedSkill(source, destination)) {
-      throw new Error(`Skill 目录已存在且不是同名猎策 Skill: ${destination}；如确认覆盖请使用 --force`);
-    }
-    // 覆盖安装先清空目标,避免旧版本残留文件混入新版本。
-    if (fs.existsSync(destination)) fs.rmSync(destination, { recursive: true, force: true });
-    fs.cpSync(source, destination, { recursive: true });
-    if (isolatedRuntime && fs.existsSync(path.join(destination, 'scripts/opencli-runtime.mjs'))) {
-      fs.writeFileSync(path.join(destination, 'scripts/opencli-entry.json'),
-        JSON.stringify({entry:path.join(pluginRuntimeRoot,'opencli.mjs')}));
-    }
+    skillReplacements.push({source,destination,prepare:stage=>{
+      if(isolatedRuntime&&fs.existsSync(path.join(stage,'scripts/opencli-runtime.mjs'))){
+        fs.writeFileSync(path.join(stage,'scripts/opencli-entry.json'),JSON.stringify({entry:path.join(pluginRuntimeRoot,'opencli.mjs')}));
+      }
+      if(['cskh-linkedin','cskh-linkedin-salesnav','cskh-sourcing-linkedin'].includes(skill)){
+        const file=path.join(stage,'SKILL.md'),sourcePath=path.join(pluginRuntimeRoot,'packages/linkedin-workflow');
+        let text=fs.readFileSync(file,'utf8');
+        text=text.replaceAll('node ../../src/linkedin-cli.mjs','node "'+sourcePath+'/src/linkedin-cli.mjs"').replaceAll('node ../../src/cli.mjs','node "'+sourcePath+'/src/cli.mjs"').replaceAll('../../src/',sourcePath+'/src/').replaceAll('../../docs/',sourcePath+'/docs/').replaceAll('../../README.md',sourcePath+'/README.md');
+        fs.writeFileSync(file,text);
+      }
+    }});
   }
-  
-  for (const id of ['cskh-linkedin','cskh-linkedin-salesnav','cskh-sourcing-linkedin']) {
-    const file=path.join(skillsRoot,id,'SKILL.md');
-    let text=fs.readFileSync(file,'utf8');
-    const source=path.join(pluginRuntimeRoot,'packages/linkedin-workflow');
-    text=text.replaceAll('node ../../src/linkedin-cli.mjs','node "'+source+'/src/linkedin-cli.mjs"').replaceAll('node ../../src/cli.mjs','node "'+source+'/src/cli.mjs"').replaceAll('../../src/',source+'/src/').replaceAll('../../docs/',source+'/docs/').replaceAll('../../README.md',source+'/README.md');
-    fs.writeFileSync(file,text);
-  }
-  console.log(`Skills 已安装到 ${skillsRoot}`);
+
+
 
 }
 
+const replacedSkills=replaceSkillSet(skillReplacements,moveOptions);
+for(const item of replacedSkills)transaction.directory(item.destination,item.backup,retainedPath(item.destination,'failed'));
+for(const item of replacedSkills)console.log(JSON.stringify({stage:'skill-replaced',...item}));
+for(const root of skillsRoots)console.log(`Skills 已安装到 ${root}`);
+beginStage('receipt-and-pointers');
 // 在线登记:记录安装信息 + 把安装/更新脚本复制到固定位置(更新不依赖原解压目录)
 if (product) {
   const home = targets.stateRoot;
@@ -321,8 +360,8 @@ if (product) {
   const record = {
     product,
     version,
-    serverUrl: (getArg('--server') ?? '').replace(/\/+$/, '') || null,
-    updateCredential: getArg('--update-credential'),
+    serverUrl: source.serverUrl,
+    updateCredential: getArg('--update-credential') ?? source.updateCredential,
     agent: targets.detectedAgent ?? targets.requestedAgent,
     projectDir,
     skillTargets: targets.skillRoots,
@@ -331,6 +370,7 @@ if (product) {
   };
   const installDir = path.join(home, 'installations');
   fs.mkdirSync(installDir, { recursive: true });
+  transaction.file(path.join(installDir,`${product}.json`));
   fs.writeFileSync(
     path.join(installDir, `${product}.json`),
     `${JSON.stringify(record, null, 2)}\n`,
@@ -341,15 +381,18 @@ if (product) {
   fs.mkdirSync(packageHome, { recursive: true });
   for (const file of [
     'install.mjs',
+    'skill-install.mjs',
+    'install-transaction.mjs',
     'doctor.mjs',
     'update.mjs',
     'process-distribution.mjs',
     'target-distribution.mjs',
     'package-root.mjs',
+    'update-source.mjs',
     'distribution.json',
   ]) {
     const source = path.join(distributionRoot, file);
-    if (fs.existsSync(source)) fs.copyFileSync(source, path.join(packageHome, file));
+    if (fs.existsSync(source)) {transaction.file(path.join(packageHome,file));fs.copyFileSync(source, path.join(packageHome, file));}
   }
 
   // 更新 Skill 通过这个安装时生成的指针定位真实状态目录，避免假定 ~/.hunter。
@@ -367,3 +410,22 @@ if (product) {
 }
 
 console.log(`安装完成：${plugins.length} 个插件，${skills.length} 个 Skills × ${skillsRoots.length} 个 Agent 目录。`);
+
+installEvent('completed');
+
+const installedReceipt=priorPath?JSON.parse(fs.readFileSync(priorPath,'utf8')):null;
+installEvent('snapshot',{event:'installation_targets_after',product,
+ installed:{version:installedReceipt?.version??version,stateTarget:installedReceipt?.stateTarget??targets.stateRoot,skillTargets:installedReceipt?.skillTargets??skillsRoots}});
+transaction.commit();
+const archived=archiveLegacySkillBackups(skillsRoots,skills,moveOptions);
+for(const item of archived.moved)console.log(JSON.stringify({stage:'legacy-skill-backup-archived',...item}));
+for(const item of archived.warnings)console.error(JSON.stringify({stage:'legacy-skill-backup-warning',...item}));
+
+// Commit already succeeded: a reporting failure must not masquerade as a rollback.
+const summary={event:'installation_summary',outcome:archived.warnings.length?'succeeded_with_warnings':'succeeded',
+ product,version,stateTarget:targets.stateRoot,skillTargets:skillsRoots,
+ plugin_count:plugins.length,skill_count:skills.length,skill_target_count:skillsRoots.length,
+ archived_count:archived.moved.length,archive_warning_count:archived.warnings.length,logPath:logFile};
+try{installEvent('succeeded',summary);}
+catch(error){console.error(JSON.stringify({event:'installation_log_warning',code:error.code??'log_write_failed',logPath:logFile}));}
+console.log(JSON.stringify({...summary,elapsed_ms:Date.now()-installStarted}));

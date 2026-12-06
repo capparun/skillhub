@@ -1,3 +1,7 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
+const heldProfile = new AsyncLocalStorage();
+export const isHeldHere = profile => heldProfile.getStore() === profile;
+import {reviewRoot,requireActive,riskReason,pauseReview} from './review-state.mjs';
 import {lockOwner,inspectLock,recoverLock} from './lock-health.mjs';
 import { mkdir, open, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -24,7 +28,7 @@ export function unknownExecutionReason(value){
 
 // Inter-process exclusion for this plugin only, not a lock on manual Chrome use.
 // Never steal a stale lock automatically: a timed-out browser action may still run.
-export async function withProfileLock(profile, work, root = join(tmpdir(), 'hunter-salesnav-locks')) {
+export async function withProfileLock(profile, work, root = join(tmpdir(), 'hunter-salesnav-locks'), {stateRoot = root === join(tmpdir(), 'hunter-salesnav-locks') ? reviewRoot() : join(root,'review'), recovery = false} = {}) {
   if (typeof profile !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(profile)) throw new Error('Invalid profile');
   await mkdir(root, { recursive: true, mode: 0o700 });
   const path = join(root, `${createHash('sha256').update(profile).digest('hex')}.lock`);
@@ -44,11 +48,16 @@ export async function withProfileLock(profile, work, root = join(tmpdir(), 'hunt
   };
   try {
     await handle.writeFile(JSON.stringify(owner));
-    const result=await work();
+    if (!recovery) requireActive(profile,stateRoot);
+    const result=await heldProfile.run(profile,work);
+    const risk=riskReason(result);
+    if(risk) pauseReview(profile,risk,stateRoot);
     const reason=unknownExecutionReason(result);
     if(reason)await preserve(reason);
     return result;
   } catch(error) {
+    const risk=riskReason(error);
+    if(risk) pauseReview(profile,risk,stateRoot);
     const reason=unknownExecutionReason(error);
     if(reason)await preserve(reason);
     throw error;

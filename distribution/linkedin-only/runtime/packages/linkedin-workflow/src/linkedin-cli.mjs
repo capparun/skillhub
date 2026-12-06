@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import {searchPlan} from './linkedin/search-plan.mjs';
 import {inspectProfileLock,recoverProfileLock} from './profile-lock.mjs';
 import './distribution-binding.mjs';
+import {resultEnvelope} from './linkedin/result-envelope.mjs';
 import {taskResume,consolidatedReport} from './linkedin/task-closeout.mjs';
 import {inspectAccount} from './linkedin/account-inspect.mjs';
 import {routeOptions} from './linkedin/route-options.mjs';
-import {taskLockInspect,taskLockRecover,taskContinue,taskRecovery,outreachInput,prepareOutreach,companyPeopleTask,resolveOperation,importSourcing,createTask,taskExecute,taskStatus,taskAssess,taskReport} from './linkedin/task-store.mjs';
+import {taskAccountRebind,taskLockInspect,taskLockRecover,taskContinue,taskRecovery,outreachInput,prepareOutreach,companyPeopleTask,resolveOperation,importSourcing,createTask,taskExecute,taskStatus,taskAssess,taskReport} from './linkedin/task-store.mjs';
 import {readFile} from 'node:fs/promises';
 import {compile,execute,operations,validateTask} from './linkedin/gateway.mjs';
 try {
@@ -13,7 +15,7 @@ try {
  let data;
  if(command==='capabilities'&&!path)data={schema_version:1,operations,mode:'development',business_decisions:'model_owned',ordinary_runtime:'HUNTER_OPENCLI_ENTRY',runtime_status:'not_checked'};
  else {
-  const input=JSON.parse(await readFile(path,'utf8'));const options={linkedinEntry:process.env.HUNTER_OPENCLI_ENTRY};
+  const input=JSON.parse((await readFile(path,'utf8')).replace(/^\uFEFF/,''));const options={linkedinEntry:process.env.HUNTER_OPENCLI_ENTRY};
   if(command==='profile-lock-inspect')data=await inspectProfileLock(input.profile);
   else if(command==='profile-lock-recover')data=await recoverProfileLock(input);
   else if(command==='task-lock-inspect')data=await taskLockInspect(input);
@@ -30,6 +32,8 @@ try {
   else if(command==='task-resolve')data=await resolveOperation(input);
   else if(command==='task-import-sourcing')data=await importSourcing(input);
   else if(command==='task-create')data=await createTask(input);
+  else if(command==='task-account-rebind')data=await taskAccountRebind(input,options);
+  else if(command==='search-plan')data=await searchPlan(input,options);
   else if(command==='task-execute')data=await taskExecute(input,options);
   else if(command==='task-status')data=await taskStatus(input);
   else if(command==='task-assess')data=await taskAssess(input);
@@ -39,5 +43,7 @@ try {
   else if(command==='execute')data=await execute(input,options);
   else throw new Error('unsupported_command');
  }
- console.log(JSON.stringify({ok:true,data}));
+ const receipt=resultEnvelope(data);
+ console.log(JSON.stringify(receipt));
+ if(!receipt.ok)process.exitCode=2;
 }catch(e){console.log(JSON.stringify({ok:false,error:{code:e.code??'invalid_input',...(e.stage?{stage:e.stage}:{})}}));process.exitCode=2;}

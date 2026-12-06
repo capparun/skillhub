@@ -41,11 +41,13 @@ export function resolveRelationshipState(input = {}) {
   const actions = actionSet(profile);
   const warnings = [];
 
-  const isConnected = Boolean(connection || profile.isConnected === true);
+  const degree = String(profile.connectionDegree || '').trim();
+  const firstDegree = /^(?:[·•]\s*)?(?:1st(?: degree(?: connection)?)?|1\s*度(?:人脉)?|一度(?:人脉)?)$/i.test(degree);
+  const isConnected = Boolean(connection || profile.isConnected === true || firstDegree);
   const invitationPending = !isConnected && Boolean(invitation || profile.invitationPending === true);
   const hasConversation = Boolean(conversation || profile.hasConversation === true);
   const messageActionVisible = actions.has('message') || actions.has('发消息');
-  const canMessage = Boolean(isConnected || hasConversation || profile.canDirectMessage === true);
+  const canMessage = Boolean(isConnected || profile.canDirectMessage === true);
 
   let canConnect = false;
   if (profile.shapeSupported === false) {
@@ -85,7 +87,7 @@ export function resolveRelationshipState(input = {}) {
     canConnect,
     observedAt,
     evidence: {
-      connection: connection ? 'connections' : (profile.isConnected === true ? 'profile' : null),
+      connection: connection ? 'connections' : (profile.isConnected === true || firstDegree ? 'profile' : null),
       invitation: invitation ? 'sent-invitations' : (profile.invitationPending === true ? 'profile' : null),
       conversation: conversation ? 'conversations' : (profile.hasConversation === true ? 'profile' : null),
       actions: [...actions],

@@ -3,7 +3,6 @@
  * 从页面文本中提取与当前用户的关系信息
  */
 
-import { getTierConfig } from './linkedin-tier.js';
 
 /**
  * 从页面文本中提取人脉度数
@@ -209,7 +208,7 @@ export function getRecommendedAction(rel, { openProfile = null, tier = '' } = {}
   const { connectionDegree: degree, isConnected, canMessage } = rel || {};
 
   if (isConnected || canMessage) {
-    return { action: 'message', reason: '一度人脉，可直接发消息', costNote: '免费' };
+    return { action: 'message', reason: isConnected ? '一度人脉，可直接发普通消息' : '已确认可直接发消息', costNote: '免费' };
   }
   if (openProfile) {
     return { action: 'inmail', reason: '对方开启 Open Profile，可免费发 InMail', costNote: '不消耗 InMail 额度（官方）' };
@@ -217,7 +216,5 @@ export function getRecommendedAction(rel, { openProfile = null, tier = '' } = {}
   if (degree === '2度') {
     return { action: 'connect_note', reason: '2度人脉，建议发送个性化连接请求或请共同好友介绍', costNote: '连接请求免费；注意每周邀请上限（官方：最大 3 万一度连接；邀请频率社区估计 ~100/周）' };
   }
-  const quota = tier ? getTierConfig(tier).inmailMonthly : null;
-  const quotaNote = quota === 0 ? '；当前档位无 InMail 额度（官方）' : '';
-  return { action: 'inmail', reason: `${degree || '3度+'} 人脉，距离较远`, costNote: `消耗 InMail 额度（官方额度见 linkedin-view 输出）${quotaNote}` };
+  return { action: 'pause', reason: '尚未确认可用联系入口，需核验关系及费用', costNote: '未知；不自动选择付费 InMail' };
 }

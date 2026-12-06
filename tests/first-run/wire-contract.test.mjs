@@ -8,7 +8,7 @@ const host=process.env.OPENCLI_CONTRACT_HOST;
 const request={provider:'linkedin',operation:'person.search'};
 test('pinned OpenCLI real JSON renderer to gateway, without browser', {skip:!host},async()=>{
  const metadata=JSON.parse(fs.readFileSync(path.join(host,'package.json'),'utf8'));
- assert.equal(metadata.version,'2.0.1');
+ assert.equal(metadata.version,'2.0.3');
  const output=pathToFileURL(path.join(host,'dist/src/output.js')).href;
  const code=`import {render} from ${JSON.stringify(output)};render({candidates:[{name:'Synthetic Person',profileUrl:'https://www.linkedin.com/in/synthetic/'}]}, {fmt:'json'});`;
  const raw=await runProcess({executable:process.execPath,args:['--input-type=module','-e',code]});

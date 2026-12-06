@@ -1,0 +1,16 @@
+{
+  "product": "soho-sourcing",
+  "version": "2.1.51",
+  "file": "soho-sourcing-v2.1.51.tar.gz",
+  "sha256": "80592a79c5adacd66c6f2f3ca49407926083c6aeb76af322423ee81cd75bb685",
+  "sizeBytes": 800407,
+  "fileCount": 458,
+  "releaseStatus": "stable",
+  "updateServerUrl": "https://hunterskill.skills101.site",
+  "artifactReleaseStatus": "candidate",
+  "promotion": {
+    "strategy": "immutable_artifact",
+    "archive_modified": false,
+    "source_package_sha256": "80592a79c5adacd66c6f2f3ca49407926083c6aeb76af322423ee81cd75bb685"
+  }
+}

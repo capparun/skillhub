@@ -5,6 +5,14 @@ on:
       - 'distribution/linkedin-only/**'
       - 'public/download/**'
       - '.github/workflows/linkedin-distribution.yml'
+      - 'tests/first-run/**'
+      - 'tests/upgrade/**'
+      - 'tests/environment/**'
+      - 'scripts/lib/linkedin-acceptance-guard.mjs'
+      - 'scripts/test-linkedin-offline.mjs'
+      - 'scripts/compare-linkedin-scripts.py'
+      - 'scripts/test-compare-linkedin-scripts.py'
+      - 'package.json'
   workflow_dispatch:
 jobs:
   windows-upgrade:
@@ -14,6 +22,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Test script change inventory
+        run: python scripts/test-compare-linkedin-scripts.py
       - name: Install old release and upgrade final archive
         shell: pwsh
         run: |
@@ -34,19 +47,20 @@ jobs:
             New-Item -ItemType Directory -Force $extract | Out-Null
             tar -xzf $archive -C $extract
             if ($LASTEXITCODE -ne 0) { throw 'Archive extraction failed' }
-            node "$extract/install.mjs" --agent codex --skills-dir "$skillRoot" --state-dir "$stateRoot" --product soho-sourcing --version $version
+            $installer = Join-Path $extract 'install.mjs'
+          if (!(Test-Path $installer)) { $installer = Join-Path $extract 'package/install.mjs' }
+          if (!(Test-Path $installer)) { throw 'Missing installer in supported archive layout' }
+          node "$installer" --agent codex --skills-dir "$skillRoot" --state-dir "$stateRoot" --product soho-sourcing --version $version
             if ($LASTEXITCODE -ne 0) { throw 'Installation failed' }
             node "$stateRoot/packages/soho-sourcing/doctor.mjs" --skills-dir "$skillRoot" --state-dir "$stateRoot"
             if ($LASTEXITCODE -ne 0) { throw 'Doctor failed' }
           }
           node "$skillRoot/cskh-linkedin/scripts/opencli.mjs" hunter-linkedin capabilities -f json
           if ($LASTEXITCODE -ne 0) { throw 'Installed launcher failed' }
-          node --test "$stateRoot/packages/soho-sourcing/runtime/packages/linkedin-workflow/test/list-coverage.test.mjs"
-          if ($LASTEXITCODE -ne 0) { throw 'Installed coverage tests failed' }
-          node "$stateRoot/packages/soho-sourcing/runtime/packages/hunter-linkedin/scripts/run-tests.mjs"
-          if ($LASTEXITCODE -ne 0) { throw 'Installed ordinary search tests failed' }
-          node --test "$stateRoot/packages/soho-sourcing/runtime/packages/linkedin-workflow/test/ordinary-paging-policy.test.mjs"
-          if ($LASTEXITCODE -ne 0) { throw 'Installed ordinary paging policy tests failed' }
+          npm ci --prefix distribution/linkedin-only/runtime --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime dependencies failed' }
+          $env:INSTALLED_LINKEDIN_ENTRY = "$skillRoot/cskh-linkedin/scripts/opencli.mjs"
+          node scripts/test-linkedin-offline.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Full LinkedIn offline suites failed' }
           $receipt = Get-Content "$stateRoot/installations/soho-sourcing.json" -Raw | ConvertFrom-Json
           if ($receipt.version -ne $current) { throw 'Wrong installed version' }
-          if (!(Select-String -Path "$skillRoot/cskh-linkedin/SKILL.md" -Pattern 'min_unique_people: 200' -Quiet)) { throw 'Missing default policy' }

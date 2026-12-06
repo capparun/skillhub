@@ -1,3 +1,6 @@
+import {requiresEnvironment} from './environment-policy.mjs';
+import {withProfileLock,inspectProfileLock,isHeldHere} from './packages/linkedin-workflow/src/profile-lock.mjs';
+import {anyPaused,requireActive} from './packages/linkedin-workflow/src/review-state.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -9,7 +12,7 @@ export async function runOpencli(pluginRoots) {
   const entry = import.meta.resolve('@jackwener/opencli');
   const packageRoot = path.resolve(path.dirname(fileURLToPath(entry)), '../..');
   const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  if (metadata.version !== '2.0.1') throw new Error(`需要项目 OpenCLI 2.0.1，实际为 ${metadata.version}`);
+  if (metadata.version !== '2.0.3') throw new Error(`需要项目 OpenCLI 2.0.3，实际为 ${metadata.version}`);
   const { isIgnorableDaemonPortEnv, unsupportedDaemonPortEnvMessage } = await import(new URL('./constants.js', entry));
   const { isSupportedNodeVersion } = await import(new URL('./runtime-detect.js', entry));
   if (!isSupportedNodeVersion(process.version)) throw new Error(`OpenCLI 不支持 Node.js ${process.version}`);
@@ -18,6 +21,31 @@ export async function runOpencli(pluginRoots) {
   }
   if (['--version', '-V'].includes(process.argv[2])) {
     console.log(metadata.version);
+    return;
+  }
+  if (process.argv.slice(2).join(' ') === 'daemon ensure') {
+    if (process.platform !== 'win32') throw new Error('daemon ensure 仅适用于 Windows 安装');
+    const { ensureWindowsBridge } = await import('./windows-environment.mjs');
+    const data = await ensureWindowsBridge();
+    console.log(JSON.stringify({ ok: data.status === 'ready', data }));
+    if (data.status !== 'ready') process.exitCode = 2;
+    return;
+  }
+  if (process.platform === 'win32' && process.argv.slice(2).join(' ') === 'daemon status') {
+    const {inspectWindowsEnvironment}=await import('./windows-environment.mjs');
+    const data=await inspectWindowsEnvironment();
+    console.log(JSON.stringify({ok:data.status!=='failed',data}));
+    if(data.status==='failed')process.exitCode=2;
+    return;
+  }
+  if (process.argv.slice(2).join(' ') === 'daemon recovery') {
+    const {bridgeRecoveryPlan}=await import('./windows-environment.mjs');
+    if(process.platform!=='win32')throw Error('daemon recovery is Windows-only');
+    console.log(JSON.stringify({ok:true,data:await bridgeRecoveryPlan()}));
+    return;
+  }
+  if (process.argv.slice(2).join(' ') === 'daemon --help') {
+    console.log('daemon status | stop | restart | ensure | recovery\nensure: Windows installation/recovery only; may create a scheduled task.\nrecovery: read-only recovery plan; normal browser commands never create tasks.');
     return;
   }
   // These internal entry points are pinned and covered by actual CLI smoke tests.
@@ -35,9 +63,70 @@ export async function runOpencli(pluginRoots) {
     }
   }
   await installLinkedInCompatibility(packageRoot);
+  const {getRegistry}=await import('@jackwener/opencli/registry');
+  for (const command of new Set(getRegistry().values())) {
+    if (!['linkedin','hunter-linkedin'].includes(command.site) || !command.browser || !command.func ||
+        command.name==='profile-read-batch') continue;
+    const original=command.func;
+    command.func=async (page,...args)=>{
+      const profile=page.contextId;
+      if (!profile) {
+        if(anyPaused()) throw Error('account_paused_select_explicit_profile');
+        return original(page,...args);
+      }
+      const run=()=>original(page,...args);
+      if (isHeldHere(profile)) { requireActive(profile); return run(); }
+      // The task gateway already owns the same lock in the direct parent process.
+      if (process.env.HUNTER_GATEWAY_PARENT===String(process.ppid)) {
+        const lock=await inspectProfileLock(profile);
+        if(lock.status==='running' && lock.owner.pid===process.ppid){
+          requireActive(profile);
+          return run();
+        }
+      }
+      return withProfileLock(profile,run);
+    };
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'cli-manifest.json'), 'utf8'));
   if (Array.isArray(manifest)) {
     process.argv.splice(2, process.argv.length - 2, ...escapeLeadingDashPositional(process.argv.slice(2), manifest));
+  }
+  const argv=process.argv.slice(2);
+  const siteIndex=argv.findIndex(arg=>['linkedin','hunter-linkedin','browser','profile'].includes(arg));
+  if (siteIndex>=0 && argv[siteIndex]!=='profile' && !argv.includes('--help') && anyPaused()) {
+    const site=argv[siteIndex], command=getRegistry().get(site+'/'+argv[siteIndex+1]);
+    if (site==='browser' || site==='linkedin' || command?.browser !== false) {
+      const {resolveProfileSelection}=await import(new URL('./browser/profile.js',entry));
+      const flag=argv.findIndex(arg=>arg==='--profile' || arg.startsWith('--profile='));
+      const profile=flag<0?undefined:argv[flag]==='--profile'?argv[flag+1]:argv[flag].slice(10);
+      const selection=resolveProfileSelection(profile);
+      try {
+        if(selection?.source!=='explicit') throw Object.assign(Error('account_paused_select_explicit_profile'),{code:'account_paused_select_explicit_profile'});
+        requireActive(selection.contextId);
+      } catch(error) {
+        if(!['account_paused','account_paused_select_explicit_profile'].includes(error.code)) throw error;
+        console.log(JSON.stringify({ok:false,error:{code:error.code,message:'平台操作已暂停。请先核对账号状态。'}}));
+        process.exitCode=2;
+        return;
+      }
+    }
+  }
+  if (siteIndex >= 0 && !argv.includes('--help')) {
+    const command = getRegistry().get(argv[siteIndex]+'/'+argv[siteIndex+1]);
+    if (requiresEnvironment({site:argv[siteIndex],name:argv[siteIndex+1],browser:command?.browser,args:argv})) {
+      const {withCommandBridge,startCommandBridge}=await import('./command-bridge.mjs');
+      try {
+        await withCommandBridge({
+          onLifecycle:event=>process.stderr.write(JSON.stringify(event)+"\n"),
+          start:()=>startCommandBridge({daemon:path.join(packageRoot,'dist','src','daemon.js')}),
+          run:()=>runCli(builtin,path.join(os.homedir(),'.opencli','clis'))
+        });
+      } catch(error) {
+        console.log(JSON.stringify({ok:false,error:{code:error.code??'command_bridge_failed',message:error.message},retry_allowed:false}));
+        process.exitCode=2;
+      }
+      return;
+    }
   }
   await runCli(builtin, path.join(os.homedir(), '.opencli', 'clis'));
 }

@@ -60,12 +60,14 @@ export function resolveInstallTargets(argv = process.argv.slice(2), env = proces
   const requested = getArg(argv, '--agent') ?? env.HUNTER_AGENT ?? 'auto';
   const projectDir = path.resolve(getArg(argv, '--project-dir') ?? env.HUNTER_PROJECT_DIR ?? process.cwd());
   const detected = requested === 'auto' ? detectAgent(env, projectDir) : requested;
-  const explicitSkills = getArg(argv, '--skills-dir') ?? env.HUNTER_SKILLS_DIR;
+  const explicitSkillValues = argv.flatMap((value,index)=>value==='--skills-dir'?[argv[index+1]]:[]);
+  if(explicitSkillValues.some(value=>!value||value.startsWith('--')))throw Object.assign(new Error('Missing --skills-dir value'),{code:'invalid_skill_targets'});
+  const explicitSkills = explicitSkillValues.length ? explicitSkillValues : env.HUNTER_SKILLS_DIR ? [env.HUNTER_SKILLS_DIR] : null;
   const explicitState = getArg(argv, '--state-dir') ?? env.HUNTER_STATE_DIR;
 
   let skillRoots;
   if (explicitSkills) {
-    skillRoots = [path.resolve(explicitSkills)];
+    skillRoots = [...new Set(explicitSkills.map(value=>path.resolve(value)))];
   } else if (getArg(argv, '--project-dir') || env.HUNTER_PROJECT_DIR || requested !== 'auto' || detected) {
     skillRoots = [projectSkillRoot(detected ?? 'generic', projectDir)];
   } else {
@@ -213,4 +215,19 @@ function isPathUnder(candidate, root) {
     }
   }
   return false;
+}
+
+// Upgrades inherit the complete receipt scope, regardless of the invoking Agent.
+export function resolveInstallationTargets(argv,product,env=process.env){
+ const targets=resolveInstallTargets(argv,env);
+ const receiptPath=path.join(targets.stateRoot,'installations',`${product}.json`);
+ if(!fs.existsSync(receiptPath))return targets;
+ let record;try{record=JSON.parse(fs.readFileSync(receiptPath,'utf8').replace(/^\uFEFF/,''));}catch{throw Object.assign(new Error('Unreadable installation receipt'),{code:'installation_receipt_unavailable'});}
+ if(record.product!==product||!Array.isArray(record.skillTargets)||!record.skillTargets.length||record.skillTargets.some(p=>typeof p!=='string'||!path.isAbsolute(p)))throw Object.assign(new Error('Invalid receipt skillTargets'),{code:'installation_receipt_mismatch'});
+ const original=[...new Set(record.skillTargets.map(p=>canonicalPath(p)))].sort();
+ if(argv.includes('--skills-dir')||env.HUNTER_SKILLS_DIR){
+  const proposed=[...new Set(targets.skillRoots.map(p=>canonicalPath(p)))].sort();
+  if(JSON.stringify(original)!==JSON.stringify(proposed))throw Object.assign(new Error('Upgrade must preserve all receipt skillTargets; repeat --skills-dir for every original target, or omit it.'),{code:'installation_scope_change'});
+ }
+ return {...targets,skillRoots:record.skillTargets,source:'installation_receipt'};
 }

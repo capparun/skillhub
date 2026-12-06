@@ -10,6 +10,6 @@
     "@hunter/core": "2.0.8"
   },
   "peerDependencies": {
-    "@jackwener/opencli": "2.0.1"
+    "@jackwener/opencli": "2.0.3"
   }
 }

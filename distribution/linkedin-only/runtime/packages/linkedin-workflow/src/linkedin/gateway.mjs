@@ -1,3 +1,4 @@
+import {validateResolvedProfile} from '../../../hunter-linkedin/lib/profile-reference.js';
 import { validatePolicy } from './task-policy.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,10 +10,10 @@ const exec = promisify(execFile);
 const sn = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 export const operations = {
   salesnav: {'account.inspect':'account-check','capabilities.list':'capabilities','filters.resolve':'filter-options','company.search':'account-search','person.search':'lead-search','search.next':'search-page','company.read':'account-read','person.read':'lead-read','operations.batch':'batch'},
-  linkedin: {'account.inspect':['linkedin','whoami'],'person.search':['hunter-linkedin','scout'],'search.next':['hunter-linkedin','scout'],'person.read':['linkedin','profile-read'],'company.read':['linkedin','company'],'person.experience':['linkedin','profile-experience'],'person.projects':['linkedin','profile-projects']},
+  linkedin: {'account.inspect':['linkedin','whoami'],'person.search':['hunter-linkedin','scout'],'search.next':['hunter-linkedin','scout'],'person.read':['linkedin','profile-read'],'company.read':['linkedin','company'],'person.experience':['linkedin','profile-experience'],'person.projects':['linkedin','profile-projects'],'person.education':['hunter-linkedin','profile-education']},
 };
-const searchParameters=['keyword','location','connection','currentCompany','pastCompany','school','industry','language','limit','max_pages','cursor','anonymousPolicy'];
-const allowed = { 'account.inspect':[], 'person.search':searchParameters,'search.next':searchParameters, 'person.read':['profile_url'], 'company.read':['company'], 'person.experience':['profile_url'], 'person.projects':['profile_url'] };
+const searchParameters=['keyword','location','connection','currentCompany','pastCompany','school','industry','language','limit','max_pages','cursor','anonymousPolicy','evidence'];
+const allowed = { 'account.inspect':[], 'person.search':searchParameters,'search.next':searchParameters, 'person.read':['profile_url'], 'company.read':['company'], 'person.experience':['profile_url'], 'person.projects':['profile_url'],'person.education':['profile_url'] };
 function fail(code) { throw Object.assign(new Error(code),{code}); }
 function object(x) { return x && typeof x === 'object' && !Array.isArray(x); }
 export function validateTask(task) {
@@ -35,7 +36,7 @@ export function compile(request, {linkedinEntry} = {}) {
   if (!linkedinEntry || !isAbsolute(linkedinEntry)) fail('linkedin_runtime_required');
   const args=[linkedinEntry,'--profile',binding.profile,...operations.linkedin[request.operation]];
   for (const [k,v] of Object.entries(request.input)) {
-    if (!allowed[request.operation].includes(k) || !['string','number'].includes(typeof v)) fail('unsupported_parameter');
+    if (!allowed[request.operation].includes(k) || !(k==='evidence'?typeof v==='boolean':['string','number'].includes(typeof v))) fail('unsupported_parameter');
     if (k==='limit' && (!Number.isInteger(v)||v<1||v>2500)) fail('invalid_limit');
     if (k==='max_pages' && (!Number.isInteger(v)||v<1||v>250)) fail('invalid_page_limit');
     if (k==='cursor' && (typeof v!=='string'||!isAbsolute(v))) fail('invalid_search_cursor');
@@ -45,9 +46,10 @@ export function compile(request, {linkedinEntry} = {}) {
     else args.push('--'+(k==='profile_url'?'profile-url':k==='max_pages'?'maxPages':k),String(v));
   }
   if (['person.search','search.next'].includes(request.operation)&&!request.input.keyword?.trim()) fail('keyword_required');
-  if (['person.read','person.experience','person.projects'].includes(request.operation)&&!request.input.profile_url) fail('profile_url_required');
+  if (['person.read','person.experience','person.projects','person.education'].includes(request.operation)&&!request.input.profile_url) fail('profile_url_required');
   if(request.operation==='company.read'&&!request.input.company)fail('company_required');
   if(request.operation==='search.next'&&!request.input.cursor)fail('search_cursor_required');
+  if(request.operation==='person.education')args.push('--diagnostics','true');
   args.push('-f','json','--site-session','persistent');
   return {executable:process.execPath,args,provider:'linkedin'};
 }
@@ -56,7 +58,7 @@ export async function runProcess(plan, {timeoutMs=300000,checkpointDirectory}={}
   // OpenCLI aborts a browser command after 60s by default, which kills any multi-page batch.
   // Align the child browser timeout with this operation's own budget instead.
   try {
-    const r=await exec(plan.executable,plan.args,{timeout:budgetMs,maxBuffer:16*1024*1024,env:{...process.env,HUNTER_SEARCH_CHECKPOINT_DIR:checkpointDirectory??'',OPENCLI_BROWSER_COMMAND_TIMEOUT:String(Math.max(60,Math.floor(budgetMs/1000)))}});
+    const r=await exec(plan.executable,plan.args,{timeout:budgetMs,maxBuffer:16*1024*1024,env:{...process.env,HUNTER_GATEWAY_PARENT:String(process.pid),HUNTER_SEARCH_CHECKPOINT_DIR:checkpointDirectory??'',OPENCLI_BROWSER_COMMAND_TIMEOUT:String(Math.max(60,Math.floor(budgetMs/1000)))}});
     return JSON.parse(r.stdout);
   }
   catch(e) { if(e.stdout){try{const body=JSON.parse(e.stdout);if(body?.ok===false)return body;}catch{ /* Do not expose stderr. */ }} fail(e.killed?'execution_outcome_unknown':'runtime_failure'); }
@@ -73,6 +75,12 @@ export function normalize(request, raw) {
   if(raw.ok && request.provider==='linkedin' && d?.success===false){
     const upstream=typeof d.error==='string'&&/^[a-z_]+$/.test(d.error)?d.error:'upstream_failure';
     return {schema_version:1,provider:request.provider,operation:request.operation,status:'blocked',qualification:'not_evaluated',data:d,error:{code:upstream},coverage:{total_text:null,returned_count:null,completeness:'unknown',stop_reason:upstream},resume:null};
+  }
+  if(raw.ok && request.provider==='linkedin' && request.operation==='person.education'){
+    if(!object(d)||!Array.isArray(d.items)||!['ok','empty_section','not_rendered','parser_miss'].includes(d.status))fail('unsupported_result_shape');
+    if(d.items.some(row=>canonicalProfileUrl(row.profile_url??'')!==canonicalProfileUrl(request.input.profile_url)))fail('profile_identity_mismatch');
+    const original=d;
+    d={...d,results:[{url:request.input.profile_url,education_items:d.items,education_status:d.status,education_coverage:d.coverage,education_source_url:d.source_url}],returned_count:1,section_count:d.items.length,completeness:['not_rendered','parser_miss'].includes(d.status)?'partial':'defined_sections_only',raw_response:original};
   }
   if(raw.ok && request.provider==='linkedin' && ['person.experience','person.projects','company.read'].includes(request.operation)){
     const rows=Array.isArray(d)?d:Array.isArray(d?.results)?d.results:null;
@@ -99,7 +107,12 @@ export function normalize(request, raw) {
       return {...row,id:row.id??row.profileId,url,name:row.name??row.fullName??'',raw:row};
     });
     if(request.operation==='person.read'&&request.input?.profile_url){
-      if(results.some(row=>typeof row.url!=='string'||canonicalProfileUrl(row.url)!==canonicalProfileUrl(request.input.profile_url)))fail('profile_identity_mismatch');
+      if(results.some(row=>{
+        if(typeof row.url!=='string')return true;
+        if(canonicalProfileUrl(row.url)===canonicalProfileUrl(request.input.profile_url))return false;
+        const id=profileSlug(request.input.profile_url);
+        return !validateResolvedProfile({id,lookup_url:request.input.profile_url},row.identity_resolution) || canonicalProfileUrl(row.identity_resolution.url)!==canonicalProfileUrl(row.url);
+      }))fail('profile_identity_mismatch');
     }
     const missing=request.operation==='person.read'&&rows.some(r=>!r.about&&!r.experience);
     d={...(object(d)?d:{}),results,returned_count:d?.returned_count??results.length,completeness:missing?'partial':d?.completeness??(['person.search','search.next'].includes(request.operation)?'partial':'defined_sections_only'),raw_response:raw.data};

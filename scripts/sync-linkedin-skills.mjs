@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const source = path.join(root, 'distribution/linkedin-only/skills');
-const pluginSkills = ['cskh-linkedin', 'cskh-linkedin-salesnav', 'cskh-sourcing-linkedin'];
+const pluginSkills = ['cskh-linkedin', 'cskh-linkedin-verify', 'cskh-linkedin-salesnav', 'cskh-sourcing-linkedin'];
 // The plugin bundle ships runtime-required files only; development artifacts stay in the source tree.
 const pluginExcludes = new Set([
   'cskh-sourcing-linkedin/darwin-assessment.md',

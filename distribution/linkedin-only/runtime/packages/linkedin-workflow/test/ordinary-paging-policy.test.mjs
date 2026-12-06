@@ -14,3 +14,9 @@ test('ordinary true pagination can establish complete query coverage; old receip
  assert.equal(summarizeCoverage([{...receipt,data:{candidates:[]}}]).untracked,true);
  assert.equal(summarizeCoverage([{...receipt,data:{...receipt.data,completeness:'partial',cursor:'/tmp/cursor'}}]).complete,false);
 });
+
+test('education detail consumes the shared detail budget',()=>{
+ const education={provider:'linkedin',operation:'person.education',input:{profile_url:'https://www.linkedin.com/in/example/'}};
+ const record={task:{budgets:{max_detail_reads:1}},created_at:new Date().toISOString()};
+ assert.throws(()=>checkBudget(record,[{request:education}],education),{code:'task_detail_budget_exhausted'});
+});

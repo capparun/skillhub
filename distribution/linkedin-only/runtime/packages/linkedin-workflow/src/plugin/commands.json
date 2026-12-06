@@ -308,5 +308,23 @@
     "access": "write",
     "description": "核验持有者退出与停止确认后归档账号锁；不重跑浏览器操作",
     "parameters": "profile, revision, execution_stopped_confirmed"
+  },
+  {
+    "name": "task-account-rebind",
+    "command": "task-account-rebind",
+    "family": "linkedin",
+    "description": "恢复无成功或未知执行记录的错误账号绑定；核验新账号并保留原绑定",
+    "parameters": "directory、task_id、expected_account、account、confirm",
+    "optional": false,
+    "access": "write"
+  },
+  {
+    "name": "search-plan",
+    "command": "search-plan",
+    "family": "linkedin",
+    "description": "按已确认 JSON 方案串行搜索并跨组去重；重放不重新搜索",
+    "parameters": "directory、task_id、plan_id、confirmed、account、queries[{keyword,limit,max_pages}]、max_results、max_seconds",
+    "optional": false,
+    "access": "read"
   }
 ]

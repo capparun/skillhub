@@ -4,7 +4,7 @@ import { buildThreadSnapshot, canonicalizeThreadUrl, normalizeWhitespace, parseM
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-function inspectionScript(maxScrolls) {
+export function inspectionScript(maxScrolls) {
   return `(async () => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const visible = element => Boolean(element && element.getClientRects().length);
@@ -18,13 +18,15 @@ function inspectionScript(maxScrolls) {
       stable = height === previousHeight ? stable + 1 : 0; previousHeight = height;
       if (stable >= 3) break;
     }
-    const messages = [...(list?.querySelectorAll('li') || [])]
-      .filter(item => visible(item) && item.querySelector('p'))
+    const messages = [...(list?.querySelectorAll('.msg-s-event-listitem') || [])]
+      .filter(item => visible(item) && item.querySelector('.msg-s-event-listitem__body'))
       .map(item => ({
         speaker: [...item.querySelectorAll('a[href*="/in/"] span')]
           .map(element => element.innerText.trim())
           .find(name => name && !/^View .+ profile$/i.test(name)) || '',
-        text: item.querySelector('p')?.innerText || '',
+        speakerProfileUrl: item.querySelector('a[href*="/in/"]')?.href || '',
+        other: item.classList.contains('msg-s-event-listitem--other'),
+        text: [...item.querySelectorAll('.msg-s-event-listitem__body')].map(e => e.innerText).join('\\n'),
         timestamp: item.querySelector('time')?.innerText || '',
       }));
     const bodyText = document.body?.innerText || '';
@@ -49,7 +51,7 @@ export async function executeThreadSnapshot(page, args) {
   if (observation?.authRequired) throw new AuthRequiredError('www.linkedin.com', 'LinkedIn thread-snapshot requires an active signed-in browser session');
   if (canonicalizeThreadUrl(observation?.url || '') !== threadUrl) throw new CommandExecutionError('LinkedIn thread-snapshot blocked: thread_url_mismatch');
   if (maxScrolls >= 4 && !observation.stable) throw new CommandExecutionError('LinkedIn thread history did not stabilize before maxScrolls');
-  const snapshot = buildThreadSnapshot(observation, expectedName);
+  const snapshot = buildThreadSnapshot(observation, expectedName, { selfName: args.selfName, expectedProfileUrl: args.expectedProfileUrl });
   const latestText = snapshot.messages.at(-1)?.text || '';
   return [{
     threadUrl, recipient: snapshot.recipient, profileUrl: snapshot.profileUrl,
@@ -65,6 +67,8 @@ cli({
   args: [
     { name: 'threadUrl', type: 'string', required: true, positional: true, description: '精确 LinkedIn 消息线程 URL' },
     { name: 'expectedName', type: 'string', required: true, description: '线程标题必须精确匹配的候选人姓名' },
+    { name: 'selfName', type: 'string', description: '已核验当前账号姓名，用于明确标注 outgoing/incoming/unknown' },
+    { name: 'expectedProfileUrl', type: 'string', description: '可选，独立核对的会话标题主页链接；姓名展示不同须精确链接匹配' },
     { name: 'maxScrolls', type: 'int', default: 30, description: '向上加载历史消息的最大次数，范围 0–80' },
   ],
   columns: ['threadUrl', 'recipient', 'profileUrl', 'messageCount', 'latestText', 'snapshotJson'],

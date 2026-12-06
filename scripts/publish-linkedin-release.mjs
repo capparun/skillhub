@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
+import {readAcceptanceBundle} from './lib/linkedin-acceptance-guard.mjs';
 import {validateExpectedRelease, lockExpectedLinkedinRelease} from './lib/linkedin-release-guard.mjs';
 
 const args=process.argv.slice(2);
@@ -12,6 +13,7 @@ const version=option('--version');
 if(!/^\d+\.\d+\.\d+$/.test(version??''))throw new Error('Specify a formal version: --version X.Y.Z; preview publication is prohibited');
 const artifactDir=path.resolve(option('--artifact-dir')??'/app/public/download');
 const release = JSON.parse(fs.readFileSync(path.join(artifactDir,`soho-sourcing-v${version}.json`), 'utf8'));
+if(release.releaseStatus==='candidate')throw new Error('Candidate publication to stable channel is prohibited');
 if(release.product!=='soho-sourcing'||release.version!==version||release.file!==`soho-sourcing-v${version}.tar.gz`
  || !/^[a-f0-9]{64}$/.test(release.sha256??'') || !Number.isSafeInteger(release.sizeBytes)||release.sizeBytes<1)
  throw new Error('Invalid release identity or manifest');
@@ -19,6 +21,10 @@ const source = path.join(artifactDir, release.file);
 const bytes = fs.readFileSync(source);
 const sha = crypto.createHash('sha256').update(bytes).digest('hex');
 if (sha !== release.sha256 || bytes.length !== release.sizeBytes) throw new Error('Artifact checksum mismatch');
+const acceptanceFile=option('--acceptance-file');
+if(!acceptanceFile)throw new Error('Provide --acceptance-file with artifact-bound Mac and Windows real-machine evidence');
+const acceptancePath=path.resolve(acceptanceFile);
+readAcceptanceBundle(release,acceptancePath,{fs,path});
 if(args.includes('--check-only')){
  console.log(JSON.stringify({checked:true,published:false,...release}));
  process.exit(0);

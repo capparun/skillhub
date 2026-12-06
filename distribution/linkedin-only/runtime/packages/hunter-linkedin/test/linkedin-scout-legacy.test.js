@@ -86,3 +86,9 @@ console.log('Testing degree rendered on its own line...');
   assert.strictEqual(splitNoDegreeBody.location, 'Shanghai, China');
 }
 console.log('Split degree line OK');
+
+for (const headline of ['Software Engineer @ Stripe | Ex-Amazon, Ex-BrowserStack', 'Engineer, Platform', 'Researcher, AI and ML']) {
+ const parsed=cardParse(`Fixture Person • 3rd+\n${headline}\nGreater Indore Area`);
+ assert.strictEqual(parsed.title,headline);
+ assert.strictEqual(parsed.location,'Greater Indore Area');
+}

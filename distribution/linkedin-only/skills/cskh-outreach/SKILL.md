@@ -1,10 +1,10 @@
 ---
 name: cskh-outreach
 description: |
-  Hunter 候选人触达编排 Skill。接收已确认的 JD/JBF 与最终短名单，逐人核验 LinkedIn 关系状态，生成个性化 Connect、LinkedIn Message 或邮件草稿，经过候选人门与执行门后调用安全原子命令，并写入防重台账。用于“联系候选人、生成触达话术、发 Connect、发 LinkedIn 消息、邮件草稿、候选人 outreach”等请求。
+  Hunter 候选人触达编排 Skill。接收已确认的 JD/JBF 与最终短名单，逐人核验 LinkedIn 关系状态，生成个性化 Connect、LinkedIn Message 或邮件草稿，经过候选人门与执行门后调用安全原子命令，并写入防重台账。用于“查看消息、未读消息、读取聊天记录、联系候选人、生成触达话术、发 Connect、发 LinkedIn 消息、邮件草稿、候选人 outreach”等请求。
 metadata:
   type: skill
-  version: 1.6.0
+  version: 1.6.2
   status: ready
   disable: false
 ---
@@ -24,9 +24,33 @@ metadata:
 JSON 命令成功结果读取 `data`；错误包装按失败处理。业务结果文件（`--output`）保持原 schema。
 项目离线兼容已验证；登录态、页面与真实业务仍须按原审批流程验收，不自动放宽配额或并发。
 
+
+## 查看消息与主页消息路由
+
+“看收件箱／未读消息／读取与某人的聊天”是独立只读任务，不要求 JD/JBF、最终短名单或发送批准，不生成和发送回复。新会话先核对固定入口、所选账号及命令帮助。
+
+| 用户请求 | 执行 |
+|---|---|
+| 看最近消息 | `linkedin inbox --limit 10`，仅按用户范围读取 |
+| 看未读消息 | `linkedin inbox --limit 10 --unread-only true` |
+
+列表仅含消息预览；完整消息需读取线程。`inbox_not_ready` 表示页面请求未就绪，不是收件箱为空；保留错误并停止，不自动重跑。
+| 看指定聊天 | 先精确确认会话与收件人，再 `linkedin thread-snapshot --thread-url <真实会话地址> --max-scrolls 0`；需要更多历史才在用户范围内增加滚动 |
+| 给个人主页发消息 | 先 `hunter-linkedin message-entry <主页> --expectedName <姓名>` 读取目标自己的 Message 入口；不能因输入是主页就认定是首次消息 |
+
+全部命令使用固定产品入口和明确的 `--profile <contextId>`。收件箱同名项不能自动认定为目标；不访问无关会话。读取会话可能改变平台已读状态，首次读取未读会话前说明这一影响。
+
+主页入口先用 `opencli browser` 的独立会话打开实际返回的 URL，检查落地是聊天线程还是新消息编辑页；仅打开，不填写、不发送。线程用官方 `linkedin thread-snapshot` 取得收件人及最新消息证据，随后走已有会话执行器和官方 `linkedin safe-send`。即使网址仍为 compose，只要显示历史聊天，也必须走已有会话：从 `linkedin inbox` 取唯一匹配的真实线程 URL，再核对线程收件人和历史原文；同名或证据冲突则停止，不猜线程地址。只有无历史的新消息编辑页才走 `first-message-safe`。后者返回 `existing_thread_requires_safe_send` 时说明尚未填字或发送，应转会话核验，不重跑首次消息。
+
+保留普通消息渠道检查、台账防重和发送后回查。只有能证明之前未尝试发送，才允许转换路由；`uncertain` 不自动换命令再发。同一账号、收件人、渠道、正文且尚有效的用户明确批准可沿用，不因内部命令变化重复索要批准。只读授权不能变成发送授权；不自动转付费 InMail。
+
+消息读取必须输出：会话对象、时间、发言人、方向（我发出／我收到／无法确认）、完整原文和读取范围。默认不摘要、不截断，保留换行；收件箱 preview 只用于定位，不能冒充完整消息。用户看最近消息时，串行读取范围内每个会话的最新消息正文；看完整聊天时输出已加载的逐条消息，不声称未加载历史也已读全。附件只报告可见信息，不把未读取附件当正文。
+
+Hunter 快照传 `--selfName <本轮已核验的账号姓名> --maxScrolls 0`，按 direction 字段展示收发；unknown 必须明确标注，不凭对话对象猜方向。姓名展示顺序不同不能模糊匹配或自动换人；可对精确 thread URL 只读核对标题身份链接，获得独立身份依据后传 `--expectedProfileUrl <已核对的标题主页链接>`。链接仍不匹配则停止该会话。
+
 ## 不可突破的边界
 
-1. 只处理已经确认的 JD/JBF 与 `finalShortlist`，不重新定义岗位，也不把初选名单当最终短名单。
+1. 招聘触达只处理已经确认的 JD/JBF 与 `finalShortlist`，不重新定义岗位，也不把初选名单当最终短名单。
 2. 必须逐人通过候选人门；未批准候选人不得读取私有关系数据、生成待发送内容或进入执行。
 3. 必须逐条通过执行门。任何真实发送都要在当次执行前再次取得用户明确确认；候选人、渠道、主题、正文或关系状态变化后，原审批失效。
    执行审批与 Connect 准备确认仅在生成后的 15 分钟内有效，未来时间或过期记录必须重新确认。
@@ -51,7 +75,7 @@ JSON 命令成功结果读取 `data`；错误包装按失败处理。业务结�
 
 ## Step 1：校验输入与运行能力
 
-要求同时具备：
+招聘触达要求同时具备（只读消息和用户指定的功能测试不要求岗位材料；功能测试仍核对目标、完整内容和有效发送批准）：
 
 - 已确认的 JD/JBF、岗位卖点和证据来源
 - `finalShortlist`，每位候选人包含姓名、精确 LinkedIn 主页、入选理由及可核验证据
@@ -113,13 +137,15 @@ node <本 Skill 目录>/scripts/collect-outreach-context.mjs <input.json> --outp
 
 ## Step 4：渠道计划与个性化草稿
 
+一度联系人无论是否有聊天记录，均使用普通 LinkedIn Message，不消耗 InMail 额度。已有聊天记录不等于一度关系，也不能单独证明可免费联系。联系人列表未命中不代表未连接；必须结合精确目标主页的关系证据。关系或费用未知时先核验，禁止自动改用付费 InMail。用户界面统一称“普通消息”，首次或已有会话仅为程序选择打开入口的技术细节。
+
 运行 `opencli hunter-linkedin outreach-plan <input.json>`，然后按 `relationshipState` 选择最小渠道：
 
 | 状态 | 渠道 | 行为 |
 |---|---|---|
 | 未连接且可 Connect | Connect | 生成 80–150 字符附言；硬上限 200 字符 |
 | 已连接、尚无线程 | LinkedIn 首次消息 | 使用 `first-message-safe` |
-| 已有线程 | LinkedIn 后续消息 | 使用官方 `safe-send` |
+| 已有会话且确认可发普通消息 | LinkedIn 普通消息 | 使用官方 `safe-send`；历史 InMail 会话本身不能证明免费 |
 | 邀请待处理 | 等待 | 不重复 Connect；默认不发送其他内容 |
 | 有可验证邮箱 | 邮件 | 生成主题和正文，并导出本地草稿；不连接发送器 |
 | 无可靠渠道 | 暂缓 | 记录原因，不猜联系方式 |
@@ -209,6 +235,7 @@ node <本 Skill 目录>/scripts/execute-approved-outreach.mjs <execution.json> -
 
 - Connect：`connect-safe <profileUrl> --send false`，批准后同参数 `--send true --approval <file>`。
 - 已连接但尚无线程：`first-message-safe <profileUrl> --send false`，批准后单次真实发送。
+- 普通消息发送前再次检查目标主页的一度关系；非一度或关系未知时暂停，本版执行器不自动选择免费非一度消息或付费 InMail。
 - 已有线程：必须是 `conversationStatus=candidate_replied`，并把 Hunter 插件 `thread-snapshot` 的最新消息哈希交给官方 `safe-send` 做发送前一致性校验。
 - 邮件：使用 `create-email-draft.mjs` 生成并导出本地草稿，状态为 `draft_ready`，不得进入统一发送执行器或调用邮件发送器。
 
@@ -263,3 +290,7 @@ node <本 Skill 目录>/scripts/summarize-outreach-batch.mjs <batch.json> --outp
 | 用户中途修改内容 | 重新计算 `contentHash`，重新走执行门 |
 | 用户要求自动批量发送 | 拒绝绕过逐条执行门；可批量生成草稿供审阅 |
 | 非好友 Connect 尚未准备 | 状态停在 `awaiting_user_preparation`，不预检、不点击、不发送 |
+
+### 消息读取兼容分支
+
+官方 `linkedin thread-snapshot` 若明确报 `messengerMessages payload is missing the counterparty participant`，记录原始失败，改用现有只读 `hunter-linkedin thread-snapshot <真实线程URL> --expectedName <姓名>`；核对返回线程、收件人及与目标主页入口一致的人员标识。返回可见消息数量和覆盖范围，不称为全部历史。备用路径失败就停止，不伪造消息或跳过收件人核验。

@@ -7,7 +7,7 @@ const salesnavContracts=JSON.parse(readFileSync(new URL('./src/salesnav-contract
 const directContracts=JSON.parse(readFileSync(new URL('./src/direct-command-contracts.json',import.meta.url),'utf8')).contracts;
 // Commands that never touch LinkedIn itself. Keeping them out of platform_adapter
 // makes the catalog answer "what can this do to the account" without reading contracts.
-const LOCAL_SUPPORT=new Set(['capabilities','account-inspect','plan','execute','route-options','capability-catalog','normalize','evaluate','report','outreach-plan','outreach-ledger','collect-outreach-context','create-email-draft','summarize-outreach-batch']);
+const LOCAL_SUPPORT=new Set(['review-account','capabilities','account-inspect','plan','execute','route-options','capability-catalog','normalize','evaluate','report','outreach-plan','outreach-ledger','collect-outreach-context','create-email-draft','summarize-outreach-batch']);
 function layerOf(c,{platformContract,definition}){
  if(platformContract)return 'platform_operation';
  if(LOCAL_SUPPORT.has(c.name))return 'local_support';

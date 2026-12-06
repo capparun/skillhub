@@ -247,7 +247,7 @@ test('continue policy preserves named people and advances past anonymous cards',
  assert.equal(result.stop_reason,'results_exhausted');
  assert.equal(f.calls.navigate.length,2);
  assert.equal(result.identity_summary.visibility_limited_cards,2);
- assert.equal(result.identity_summary.cross_page_dedupe,'named_only');
+ assert.equal(result.identity_summary.cross_page_dedupe,'profile_reference_or_url');
  assert.equal(result.resume,null);
 });
 
@@ -281,3 +281,99 @@ test('cursor is policy-bound and resumes carry the same policy',async()=>{
  assert.equal(result.stop_reason,'profile_identity_unavailable');
  assert.equal(result.resume,null);
  });
+
+test('search card preserves public Open to Work evidence without inferring it from job text',async()=>{
+ const vm=await import('node:vm');const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const card=(id,label)=>({textContent:'Example • 2nd Teacher looking for a job',innerText:'Example\n2nd\nTeacher looking for a job',querySelector:s=>s.includes('/in/')?{href:`https://www.linkedin.com/in/${id}/`}:null,querySelectorAll:()=>label?[{getAttribute:k=>k==='alt'?label:null}]:[]});
+ const cards=[card('public','#OpenToWork'),card('no-badge','')];
+ const root={innerText:'',querySelector:()=>null,querySelectorAll:s=>s==='li.reusable-search__result-container'?cards:[]};
+ const document={querySelector:()=>root,querySelectorAll:()=>[],scrollingElement:{scrollTop:0,clientHeight:100,scrollHeight:100}};
+ const result=vm.runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:100,getComputedStyle:()=>({overflowY:'visible'})});
+ assert.equal(result.results[0].openToWork.status,'publicly_visible');assert.equal(result.results[0].openToWork.evidence,'#OpenToWork');
+ assert.equal(result.results[1].openToWork.status,'not_observed');assert.ok(result.results[0].openToWork.observed_at);
+ const f=fixture([[{...row(1),openToWork:result.results[0].openToWork}],[row(2)]]);
+ const first=await collectOrdinarySearch({...f.config,maxPages:1});
+ const resumed=await collectOrdinarySearch({...f.config,previous:first.resume});
+ assert.equal(resumed.results[0].openToWork.status,'publicly_visible');
+});
+
+test('stalled scroll can advance to explicit next page while retaining incomplete coverage',async()=>{
+ const f=fixture([[row(1)],[row(2)]]);const read=f.config.read;
+ const r=await collectOrdinarySearch({...f.config,read:async()=>{const x=await read();return {...x,scroll:x.pagination.selectedPage===1?{top:0,height:100,total:200}:x.scroll};}});
+ assert.equal(r.returned_count,2);assert.equal(r.pages_viewed,2);
+ assert.equal(r.completeness,'partial');assert.equal(r.observation_warnings[0].page,1);
+ assert.equal(r.observation_warnings[0].code,'page_not_fully_observed');
+});
+
+test('anonymous reference participates in coverage, survives resume, and joins a later named card',async()=>{
+ const reference='ACoFixture_123';
+ const f=fixture([[],[{...row('fixture'),component_keys:['SearchResultssnippet_'+reference]}]]);
+ const read=f.config.read;
+ f.config.read=async()=>{
+  const frame=await read();
+  if(new URL(frame.url).searchParams.get('page')==='1'){
+   frame.noResults=false;
+   frame.identity={identified:0,visibility_limited:1,unresolved:0,cards:1};
+   frame.unresolved_references=[{component_keys:['SearchResultssnippet_'+reference],rawLines:['LinkedIn Member','Teacher'],rawName:'LinkedIn Member'}];
+  }
+  return frame;
+ };
+ const first=await collectOrdinarySearch({...f.config,maxPages:1});
+ assert.equal(first.results.length,1);
+ assert.equal(first.results[0].profile_reference,reference);
+ assert.equal(first.results[0].identity_status,'unresolved');
+ assert.equal(first.stop_reason,'page_limit');
+ assert.equal(first.resume.unresolved_references.length,1);
+ const second=await collectOrdinarySearch({...f.config,previous:first.resume});
+ assert.equal(second.results.length,1);
+ assert.equal(second.results[0].profileUrl,url.replace(/search\/results\/people\/.*$/,'in/fixture/'));
+ assert.equal(second.results[0].identity_status,'named');
+ assert.equal(second.new_count,0);
+});
+
+test('conflicting anonymous card references never become identified candidates',async()=>{
+ const f=fixture([[]]);
+ const read=f.config.read;
+ f.config.read=async()=>({...await read(),noResults:false,identity:{identified:0,visibility_limited:1,unresolved:0,cards:1},unresolved_references:[{component_keys:['SearchResultssnippet_ACoOne','SearchResultssnippet_ACoTwo']}]});
+ const result=await collectOrdinarySearch(f.config);
+ assert.equal(result.results.length,0);
+ assert.equal(result.unresolved_references.length,0);
+ assert.equal(result.stop_reason,'profile_identity_unavailable');
+});
+
+test('DOM extraction retains the actual snippet reference from an anonymous card',async()=>{
+ const vm=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const reference='ACoFixture_123';
+ const node={getAttribute:()=>`SearchResultssnippet_${reference}`};
+ const card={textContent:'LinkedIn Member Teacher',innerText:'LinkedIn Member\nTeacher',getAttribute:()=>null,querySelector:()=>null,querySelectorAll:selector=>selector==='[componentkey]'?[node]:[]};
+ const list={querySelectorAll:()=>[card]};
+ const root={querySelector:()=>null,querySelectorAll:selector=>selector==='[role="list"]'?[list]:[]};
+ const document={querySelector:()=>root,querySelectorAll:()=>[],scrollingElement:{scrollTop:0,clientHeight:100,scrollHeight:100}};
+ const frame=vm.runInNewContext(`(${inspectOrdinarySearchDOM.toString()})()`,{document,location:new URL(url),URL,innerHeight:100,getComputedStyle:()=>({overflowY:'visible'})});
+ assert.ok(frame.unresolved_references[0].component_keys.includes(`SearchResultssnippet_${reference}`));
+ assert.equal(frame.unresolved_references[0].rawLines[1],'Teacher');
+});
+
+
+test('search-marked lists merge across parents without collecting recommendation or mutual links',async()=>{
+ const vm=await import('node:vm');const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const card=(id,named=true,marked=true)=>({
+  textContent:named?id+' Teacher':'LinkedIn Member Teacher',
+  querySelector:sel=>sel==='a[href*="/in/"]'&&named?{href:'https://www.linkedin.com/in/'+id+'/'}:null,
+  querySelectorAll:sel=>sel==='[componentkey]'&&marked?[{getAttribute:()=> 'SearchResultssnippet_ACo'+id}]:[],
+ });
+ const named=['a','b','c'].map(id=>card(id));
+ const anonymous=Array.from({length:7},(_,i)=>card('anon'+i,false));
+ const unknown=card('unknown',false,false);
+ const lists=[named,[...anonymous,unknown],Array.from({length:20},(_,i)=>card('recommendation'+i,true,false))]
+  .map(items=>({parentElement:{},querySelectorAll:()=>items}));
+ const root={querySelector:()=>null,querySelectorAll:sel=>sel==='[role="list"]'?lists:[]};
+ const document={querySelector:()=>root,querySelectorAll:()=>[],scrollingElement:{scrollTop:0,clientHeight:100,scrollHeight:100}};
+ const result=vm.runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:100,getComputedStyle:()=>({overflowY:"visible"})});
+ assert.equal(result.identity.identified,3);
+ assert.equal(result.identity.visibility_limited,8);
+ assert.equal(result.identity.cards,11);
+ assert.deepEqual([...result.results].map(r=>r.profileId),['a','b','c']);
+ assert.equal(result.unresolved_references.length,8);
+});

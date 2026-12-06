@@ -58,3 +58,40 @@ Profile 主页返回的经历/教育文本可能缺失或截断；只有业务�
 
 ### 普通LinkedIn身份核验与导航
 统一网关执行普通平台操作前，通过 `identity-check` 在当前LinkedIn页面实时读取账号身份，不依赖身份缓存。无站内页面时直接初始化到请求目标页面；账号诊断 `account.inspect` 仍执行完整官方whoami。此优化消除网关的固定回首页导航，不保证上游资料命令或平台自身重定向完全不导航。
+
+
+## 产品版本与内部组件版本
+
+验证安装或升级是否生效时，先读取同一安装范围的 `cskh-update/.hunter-installation.json`，取得 `stateRoot` 与 `product`；核对 `stateRoot/installations/<product>.json` 和 `stateRoot/packages/<product>/distribution.json` 的产品version。两处应一致，固定运行入口也应位于该产品持久目录中。文件不存在时报告准确路径与错误，不遍历整个node_modules猜版本。
+
+产品包版本与内部组件版本独立。例如产品2.1.21使用hunter-linkedin 2.0.10、SalesNav组件2.1.2及OpenCLI2.0.1是正常组合；不得仅据组件版本较小判定升级失败，不得为此修改回执或重新安装。命令数量与帮助注册也不能单独证明产品版本。
+
+`linkedin whoami`只核验当前返回账号，不列举全部Chrome Profile；确认连接数量须使用当前固定入口支持的profile list，不能从单个账号回执推导只有一个Profile。
+
+### 任务账号绑定
+`account.profile` 必须是当前 `profile list` 返回且 connected=true 的 Chrome bridge contextId，不是 LinkedIn public_id，也不是候选人的主页标识。`expected_identity` 和 `expected_profile_url` 是登录账号身份。不存在、未连接、无法读取桥接清单分别返回 task_profile_not_found、task_profile_disconnected、task_profile_inventory_unavailable。平台执行被阻断时不创建新 account.json。已有错误绑定仍需受控恢复，不应手动删除文件。
+
+恢复旧错误绑定使用 `hunter-linkedin task-account-rebind --input <file>`：提供directory、task_id、完整expected_account、目标account及confirm=true。只允许没有成功、部分成功或结果未知操作的任务；先核验目标账号，保留旧绑定备份。否则新建任务，不删除account.json。
+
+### Open to Work
+普通搜索 `scout` 的 candidates 与批量详情 `profile-read-batch` 提供 `openToWork`：status（publicly_visible / not_observed / unknown）、source、observed_at、evidence。主页还单独记录headline_signal。未观察到不代表没有求职意愿；仅招聘者可见的状态不能从普通页面保证获取，不作为硬排除条件。搜索卡仅检测明确alt/aria-label标识，不按绿色像素推断。旧游标没有该字段时保留unknown，不伪造观察时间。普通官方单人profile-read尚不承诺提供此字段。
+
+### 分页与诊断
+limit为累计唯一人数目标，maxPages为本次真实页数上限。滚动停滞但存在明确可用Next时可继续；observation_warnings记录未完整读取的页，completeness保持partial，不可声称全量。没有可靠下一页时停止。ok只表示命令协议成功，业务完成看status/completeness及stop_reason；task-execute续读使用返回resume中的account、provider、operation和input作为新request，新operation_id并沿用最新cursor，不复用旧游标。
+SalesNav doctor中的bridge只检查其安装运行时看到的浏览器连接，不代表SalesNav权益；普通person.search调用hunter-linkedin scout。doctor矛盾时先比对固定运行入口和contextId，不能仅凭SalesNav诊断断连就判定普通搜索不可用，也不能忽略共享浏览器确实断连。
+
+### 业务成功与协议结果
+顶层ok不能代替业务完成判断：blocked返回ok=false及非零退出码；partial返回ok=true、completed=false并保留数据，调用方分别统计completed、partial、blocked。execution_outcome_unknown不表示未派发，禁止据此重试；读取持久任务回执及恢复信息。旧运行时返回ok=true且data.status=blocked时，新插件转发层也按失败处理。任务CLI、插件输入及批量详情输入支持UTF-8 BOM。服务未运行返回task_bridge_service_unavailable，不应解释成账号public_id填写错误。
+
+### 本机OpenCLI统一版本
+本候选固定使用OpenCLI 2.0.3，与本次验收机器现有服务对齐。其他机器升级前仍须核对谷露与服务版本。产品版本独立。LinkedIn与谷露都应使用各自产品固定入口及相同OpenCLI精确版本，共享本机19825上的一个daemon；禁止Agent自行改用全局旧CLI或备份runtime。多个安装副本不等于多个服务，但不同版本入口仍会争抢daemon，因此升级必须同时检查其他产品及全局入口。旧2.1.23候选仍固定2.0.1，不能继续用它启动后台服务来代替新版。不得自动删除旧安装或杀正在工作的daemon；Windows统一切换需停止业务后统一升级并做跨产品验收。
+
+### 匿名卡片详情读取
+
+普通搜索保留带唯一 ACo 标识的 candidates，返回 profile_reference、identity_status=unresolved、profileUrl（待验证访问地址）及空 name。保留来源摘要作为初筛证据，不能把 LinkedIn Member 当真实姓名。无可靠标识的匿名卡片按 anonymousPolicy 处理。
+
+原子调用沿用 `person.read` 的 `input.profile_url`，直接填搜索返回的 profileUrl；独立命令为 `linkedin profile-read --profile-url <profileUrl>`。批量通过 `hunter-linkedin profile-read-batch --input <file>` 的 profile_urls 数组传入。以上均经安装后的 `node scripts/opencli.mjs` 固定入口执行。
+
+成功输出包含正式 profile_url、requested_profile_url、profile_reference，以及 identity_resolution（status=resolved、source=profile_topcard、requested_url、url、observed_reference、name、observed_at）。顶部标识不匹配或页面在读取中改变时返回 profile_identity_mismatch。详情内容 completeness 仍独立反映实际读取范围，身份解析成功不能代表工作经历已经完整。
+
+列表 limit 包含具名与带稳定标识的匿名人员。已采集同一人的别名与正式地址只计一次；批量 summary.selected_results_total 是成功请求数，results_total 是正式主页去重人数。续读沿用原 URL 输入和 checkpoint，不手改游标或清锁。任务报告中的 aliases 保留历史身份关联，正式交付显示已解析主页。

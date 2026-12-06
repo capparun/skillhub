@@ -1,9 +1,31 @@
 ---
 name: cskh-linkedin
-description: 统一编排普通 LinkedIn 与 Sales Navigator 的公司和人员搜索、详情与账号核验。由模型按需求组合原子能力、选择平台、评估证据；确定性 CLI 执行操作并返回覆盖和恢复信息。
+description: 猎策 LinkedIn 渠道入口。用户点名 LinkedIn、Sales Navigator 或本轮已确认使用该渠道时适用。按用户目标分发安装验证、岗位画像、完整寻访、普通人员查询、Sales Navigator 筛选、联系渠道和产品升级。
 ---
 
 # LinkedIn 统一入口
+
+Windows 固定入口自动复用已有桥接；缺服务时在当前命令内启动普通子进程，命令结束清理自己启动的桥接。无需 MCP、计划任务或外部窗口。多组任务的子命令复用本任务桥接。账号仍须实时核对；宿主拒绝立即停止，不换工具或调整安全策略。
+
+实际在 LinkedIn 搜人或搜公司前，准备全部完成后，在当前对话单独展示[搜索执行确认表](references/search-brief.md)，用户确认该表后才可搜索。JBF 的确认仅用于岗位画像。专项直达、验证实测与接手已有任务同样适用。
+
+## 按用户目标选择入口
+
+下表以渠道已确定为前提。仅说“帮我找人”且对象不明时，先问想找哪类人；明确招聘岗位但渠道未定时，交给通用寻访 cskh-sourcing 制定计划。用户点名专项 Skill 时直接使用该专项。收到招聘兼容入口交回的已确认请求时，直接进入下方“寻访执行”，跳过分发。其余请求按下表选择一次，沿用已知账号、条件和预算。
+
+| 用户意图（示例） | 入口与第一步 |
+|---|---|
+| 看看 LinkedIn 装好了没 | [安装验证](../cskh-linkedin-verify/SKILL.md)。自动运行两项本地检查后报告。 |
+| 帮我理清这个岗位该找什么人 | [岗位画像](../cskh-align/SKILL.md)。整理已知条件，只补关键缺口。 |
+| 按这个岗位在 LinkedIn 给我找一批人 | [完整寻访](../cskh-sourcing/SKILL.md)。复用画像，按 LinkedIn 渠道交接。搜索前列出关键词、筛选、人数范围和预计时长，等确认。 |
+| 搜一下这个人 | 使用本入口普通人员查询。有主页直接按链接读取，有姓名按姓名查询；对象不明时只询问对象。平台操作沿用账号和预算确认要求。 |
+| 用 Sales Navigator 按公司规模筛选 | [高级筛选](../cskh-linkedin-salesnav/SKILL.md)。沿用规模区间，缺少时询问。 |
+| 这些人怎么联系？ | [触达](../cskh-outreach/SKILL.md)。依据关系给出渠道建议，发送须另有明确授权。 |
+| 升级猎策 LinkedIn | [更新](../cskh-update/SKILL.md)。按正式安装指针先检查版本。 |
+
+## 寻访执行
+
+普通人员搜索或接手旧批跑脚本前，先读 [搜索结果口径与升级接班](references/search-result-contract.md)。旧成功判据不能直接沿用；具名名单、待解析引用和列表覆盖分开统计。
 
 安装后第一件事：读 [LinkedIn 能力全景](references/capabilities-map.md)（86 个已注册命令的分组、用途、前置条件、副作用与"该用哪个"的选择关系），再按 [能力发现与自由编排](references/capability-use.md) 选择独立操作或任务编排。不要凭命令名猜测用途，也不要把"命令存在"当成"当前账号可用"。
 
@@ -25,9 +47,13 @@ description: 统一编排普通 LinkedIn 与 Sales Navigator 的公司和人员�
 
 按用户需求选择能力、核对输入输出或更新本 Skill 时，先查 [能力使用与 Skill 维护手册](../../docs/ATOMIC_CAPABILITIES.md)。按稳定的 P/T 编号引用相关能力；参数定义以代码为准，验证范围以实际回执为准，不复制整张筛选表到本 Skill。
 
+## 普通搜索固定入口
+
+单关键词和常见多组关键词搜索，按[固定搜索入口](references/search-plan-command.md)使用 `search-plan --input search.json`，不临时生成浏览器采集或批跑 JS；先完成搜索方案确认。JSON 是任务参数，产品自带 .mjs 是固定入口，两者不属于临时编码。
+
 ## 可选的任务记录与恢复流程
 
-有多步或数量目标且需要持久记录与恢复时，优先以 task-create 保存任务（directory 指向授权项目的私有结果目录）。使用 task-execute 执行平台请求，每次稳定 operation_id 关联本轮计划。重复ID只能取回原回执；改变参数需新操作ID。未知派发结果先核对，不换ID绕过重跑保护。
+普通单组或多组搜索由 search-plan 自动准备新任务账本，无需先 task-create。其他多步任务需要持久记录与恢复时，以 task-create 保存任务（directory 指向授权项目的私有结果目录）。使用 task-execute 执行平台请求，每次稳定 operation_id 关联本轮计划。重复ID只能取回原回执；改变参数需新操作ID。未知派发结果先核对，不换ID绕过重跑保护。
 
 task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-assess 保存模型评估，qualified 必须逐硬条件提供关联该实体观察的 operation_id、来源和解释。新条件新任务，不沿用旧评估。最后 task-report 导出 HTML 和普通表格 CSV，核对实际/目标数量与报告内容。
 
@@ -124,17 +150,19 @@ task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-as
 
 ### 批量详情读取
 
-一次读取多人主页用 `node scripts/opencli.mjs hunter-linkedin profile-read-batch --input batch.json`；稳态节奏下每次传 3–5 人，目标 ≥10 人时用同一 `output` 目录连续续读，不要把所有 URL 塞进一次命令。输入 `profile_urls[]`，可选 `output`（结果目录）、`wait_seconds`（页面就绪硬上限，默认 8；就绪即返回）、`limit`。每人按锚点页读取：主页取 name/headline/location/about，经历走内置 `linkedin profile-experience`（`/details/experience/`），教育走 `hunter-linkedin profile-education`（`/details/education/`）。不要再自行滚动主页拼字段；单人教育经历用 `profile-education --profile-url`。单个浏览器会话内顺序导航，每人读完立即追加一行正文到 `profiles.jsonl`、再写一条 `checkpoint.jsonl` 状态，结束时汇总生成 `profiles.json`；进程被杀或风控中断时已读正文不会丢。中断后用同一输出目录重跑即可跳过已读人员，并合并 `profiles.jsonl` 与已有 `profiles.json`（按 profile_url 去重），不要更换目录或重复读取失败项。失败项记入检查点，`AUTH_REQUIRED`/验证类错误会立即停止整批，不重试。节奏默认 `--pacing steady`（25–45 秒间隔，每 6–10 人停顿 90–150 秒，每 25–30 人休息 5–8 分钟）；刚经历风控或账号受限时用 `conservative`（45–90 秒），不要用固定短间隔连发。每条命令有内部时间预算 `--budget`（默认 240 秒），到点前会主动停下并返回 `stopped=time_budget`，剩余人员留在检查点里；看到该停止原因就用同一 `--output` 目录再跑一次续读，不要换目录、不要重复已读人员，也不要靠加大 `--timeout`（默认 300 秒）硬扛——节奏等待计入同一预算，硬扛只会让命令层先超时、后台仍在跑。搜索翻页间隔为 2–6 秒随机，不要改成连发。
+普通 LinkedIn 的 200 人详情审阅默认采用人工站内查看、Agent 离线整理，执行前按 references/search-brief.md 校准前 10 人。批量自动读取须有覆盖该用途的平台授权接口；当前浏览器命令本身不能证明已获授权。
+
+已获对应授权的适用环境，使用明确的 --profile <桥接 contextId>。一次读取多人主页用 `node scripts/opencli.mjs hunter-linkedin profile-read-batch --input batch.json`；稳态节奏下每次传 3–5 人，目标 ≥10 人时用同一 `output` 目录连续续读，不要把所有 URL 塞进一次命令。输入 `profile_urls[]`，可选 `output`（结果目录）、`wait_seconds`（页面就绪硬上限，默认 8；就绪即返回）、`limit`。每人按锚点页读取：主页取 name/headline/location/about，经历走内置 `linkedin profile-experience`（`/details/experience/`），教育走 `hunter-linkedin profile-education`（`/details/education/`）。不要再自行滚动主页拼字段；单人教育经历用 `profile-education --profile-url`。单个浏览器会话内顺序导航，每人读完立即追加一行正文到 `profiles.jsonl`、再写一条 `checkpoint.jsonl` 状态，结束时汇总生成 `profiles.json`；进程被杀或风控中断时已读正文不会丢。中断后用同一输出目录重跑即可跳过已读人员，并合并 `profiles.jsonl` 与已有 `profiles.json`（按 profile_url 去重），不要更换目录或重复读取失败项。失败项记入检查点，`AUTH_REQUIRED`/验证类错误会立即停止整批，不重试。节奏默认 `--pacing steady`（5–15 秒间隔，每 6–10 人停顿 20–30 秒，每 25–30 人休息 60–90 秒；批次休息替代当次普通间隔，不叠加。这是任务等待配置，不是平台安全阈值）；刚经历风控或账号受限时用 `conservative`（45–90 秒），不要用固定短间隔连发。每条命令有内部时间预算 `--budget`（默认 240 秒），到点前会主动停下并返回 `stopped=time_budget`，剩余人员留在检查点里；看到该停止原因就用同一 `--output` 目录再跑一次续读，不要换目录、不要重复已读人员，也不要靠加大 `--timeout`（默认 300 秒）硬扛——节奏等待计入同一预算，硬扛只会让命令层先超时、后台仍在跑。搜索翻页间隔为 2–6 秒随机，不要改成连发。
 
 ### 匿名结果与分页策略
 
-普通列表搜索按“结果卡”分类，不看整页文本（共同联系人里也可能出现 LinkedIn Member）。回执 `identity_summary` 的卡片计数只统计本次运行：`cards_inspected`（读取卡片）、`named_cards`（具名卡）、`visibility_limited_cards`（明确不可见）、`unresolved_cards`（未解析）；`collected_total` 是含游标历史、按 profileId 跨页去重后的已返回具名人数。`page_observations` 逐页记录同一口径。
+普通列表搜索按“结果卡”分类，不看整页文本（共同联系人里也可能出现 LinkedIn Member）。回执 `identity_summary` 的卡片计数只统计本次运行：`cards_inspected`（读取卡片）、`named_cards`（具名卡）、`visibility_limited_cards`（明确不可见）、`unresolved_cards`（未解析）；`referenced_anonymous_cards` 是带可靠标识的匿名卡片数；`collected_total` 是含游标历史、去重后的具名记录与待解析引用总数，不是具名人数。`page_observations` 逐页记录同一口径。
 
 - 具名候选人始终保留，不因同页出现匿名卡而丢弃整页结果。
 - 未解析卡片（尚未加载完成或身份无法读取）不丢弃、不静默跳过，也不阻塞翻页：计入 `unresolved_cards`，本次结果标为 partial；只有整页都无可读卡片且没有下一页时才以 `profiles_unresolved` 停止并诊断。
-- 已确认不可见身份（如 `LinkedIn Member`）默认 `anonymousPolicy=stop`：保留具名结果，`completeness=partial`，回执无游标，停止原因 `profile_identity_unavailable`。
+- 无可靠标识且明确受可见性限制的卡片默认 `anonymousPolicy=stop`：保留已采集的具名记录及待解析引用，`completeness=partial`，回执无游标，停止原因 `profile_identity_unavailable`。
 - 只有用户已了解“将跳过无法识别者”并明确同意，才使用 `anonymousPolicy=continue`；该策略仅在有下一页时继续，末页仍有匿名卡时以 `visibility_limited_pagination_end` 结束，不能称为 complete。
-- 匿名卡没有稳定身份，不得跨页去重，也不计入列表覆盖人数；覆盖只按具名 profileId/规范主页链接统计。
+- 有可靠 ACo 标识的匿名卡按引用去重，计入列表覆盖，单独记为待解析引用；没有可靠标识的匿名卡不计入唯一人数。两者都不能直接计入具名短名单或合格人数。
 - `cursor` 只在确有下一页或本页仍有未读卡片时返回；`pagination_unavailable`、`no_new_people`、末尾匿名页结束时不返回游标，不要据旧游标重读同一页。
 - `continue` 会跨匿名页继续翻页，直到达到用户设定的 max_pages/limit、检测到页面重复，或没有下一页；整页匿名本身不是停止理由。
 - 页面卡片状态稳定后即返回，15 秒只是慢加载的硬上限；慢页的未解析卡会计入 `unresolved_cards` 并让结果保持 partial，但不会阻塞后续页；仍应报告未解析数量。
@@ -147,3 +175,29 @@ task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-as
 入口错误先检查安装回执与本次环境变量，不修改产品源码、不搜索旧运行时替代。缺少教育或证书能力时明确报告不支持，不使用来源未核实的用户级适配器。匿名结果不能直接归因于加载慢或账号限制；先保留页面与解析证据。
 
 初始化分开报告：安装入口／离线命令／浏览器连接／本人身份／首次业务结果。help 和 capabilities 不能证明浏览器可用。已有有效检查不重复执行；真实搜索和详情读取沿用用户批准的范围。
+
+### 匿名搜索卡片与主页解析
+
+搜索回执的 `unresolved_references` 保存匿名卡片的 `id`（ACo 标识）、`lookup_url`、`rawLines`、`source_url`、页码与采集时间。带唯一标识的匿名卡片同时保存在 candidates，identity_status=unresolved、name为空，计入去重列表覆盖；姓名解析完成数单独统计。无可靠标识的卡片不计入唯一人数。使用摘要初筛，按用户确认的详情预算选择需要读取的人。
+
+将 `lookup_url` 作为 `person.read` 的 `profile_url`，或作为 `profile-read-batch` 的 `profile_urls` 元素。执行器核对主页 Topcard 中的 ACo 标识，匹配后才返回正式主页、姓名、`requested_profile_url` 与 `identity_resolution`。发生 `profile_identity_mismatch` 时保留原记录并报告，禁止把旧页面或推荐人物的信息补入候选人。
+
+批量续读沿用原输入 URL、输出目录和 checkpoint；正式 URL 用于交付与任务实体合并；同人的原标识记录保留为 aliases，checkpoint 按原请求 URL 对账。同一人的解析前后记录不得重复增加人数。搜索匿名标识保存在游标和 checkpoint 中；没有标识的匿名卡片保留原覆盖限制。列表总量、待解析数、详情成功数和失败数分别报告。
+
+同一浏览器 Profile 的批量读取跨命令保存累计尝试数、页面访问次数及最早续读时间；进程结束或预算用尽后沿用原目录。遇到 account_paused 时停止本账号所有操作，不换 Profile。人工在站内看见风险提示时，用 --pause-reason unusual_activity（验证码 verification_required、访问受限 account_restricted）记录暂停。用本地 hunter-linkedin review-account --context <contextId> 查看原因；用户确认平台已解除限制后，携带当前 --resume-revision 解除暂停。若上次中断于某人，先对照已有回执人工确认其处理结果，再确认 --acknowledge-interrupted-url；该操作不访问平台。
+
+## 消息请求路由
+
+用户要求查看收件箱、未读消息、指定聊天或发送普通消息时，转交 `cskh-outreach` 的“查看消息与主页消息路由”。只读消息不要求招聘 JD 或短名单，也不自动生成／发送回复。
+
+## 经历与教育为空或读取超时
+
+先读 [栏目读取状态契约](references/section-read-contract.md)。新编排使用 `--diagnostics true`；区分明确为空与未读到，不把后者判成候选人无经历或学历。旧数组调用仍兼容成功条目，未知空读返回明确错误。
+
+## 教育读取与交接
+
+需要教育信息时，使用固定入口 `node scripts/opencli.mjs hunter-linkedin profile-education --profile-url "<已确认主页>" --diagnostics true -f json`；已有任务可用 task-execute 的 `person.education`（input.profile_url），沿用账号、详情次数和时间预算。不是搜索操作，新增详情访问必须在已确认范围内。
+
+`linkedin profile-read` 的 education 是主页观察摘要，空值只表示本次未观察到，不得据此填写“无教育”。结构化教育用教育详情命令的 items 为来源；批量入口复用同一实现。禁止临时写滚动解析器或改用其他业务Skill采集LinkedIn。
+
+回执分别报告 ok（读到条目）、empty_section（页面明确显示空状态）、not_rendered（未观察到）、parser_miss（可见但未完整解析）。coverage=observed_items_only 不等于全量；两个空回执也不能证明候选人没有学历。交接包含学校、学位原文、日期、source_url、observed_at、同页证据和状态，不推断最高学历，不替下游写表单。

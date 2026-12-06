@@ -10,7 +10,7 @@ export function buildOutreachPlan(input = {}) {
   let primaryChannel = 'pause';
   let reason = '暂无已确认可用的触达渠道';
 
-  if (state.isConnected || state.hasConversation || state.canMessage) {
+  if (state.isConnected || state.canMessage) {
     primaryChannel = 'linkedin_message';
     reason = state.hasConversation ? '已存在 LinkedIn 会话' : '已连接或已确认可直接发消息';
   } else if (state.invitationPending) {

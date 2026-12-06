@@ -1,0 +1,10 @@
+{
+  "candidate": {
+    "name": "演练联系人",
+    "profileUrl": "https://www.linkedin.com/in/hunter-training-example/"
+  },
+  "relationshipState": {
+    "isConnected": true,
+    "hasConversation": false
+  }
+}

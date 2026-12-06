@@ -17,7 +17,7 @@ import {normalize} from '../../distribution/linkedin-only/runtime/packages/linke
 test('declared output envelope matches normalized responses for all ordinary operations',()=>{
  for(const c of contracts){
  const input=Object.fromEntries(Object.keys(c.request.input.properties).map(k=>[k,values[k]]));
- const data=c.operation==='account.inspect'?{logged_in:true,name:'Fixture',public_id:'fixture'}:c.operation==='company.read'?[{name:'Example',url:'https://www.linkedin.com/company/example/'}]:[{name:'Candidate',profile_url:values.profile_url,about:'Synthetic',experience:'Synthetic'}];
+ const data=c.operation==='person.education'?{status:'ok',coverage:'observed_items_only',items:[{school:'Fixture University',degree:'Bachelor',profile_url:values.profile_url}]}:c.operation==='account.inspect'?{logged_in:true,name:'Fixture',public_id:'fixture'}:c.operation==='company.read'?[{name:'Example',url:'https://www.linkedin.com/company/example/'}]:[{name:'Candidate',profile_url:values.profile_url,about:'Synthetic',experience:'Synthetic'}];
  const result=normalize({provider:'linkedin',operation:c.operation,input,account},{ok:true,data});
  for(const key of c.output.required)assert.ok(Object.hasOwn(result,key),c.operation+': '+key);
  assert.ok(c.output.status.includes(result.status));assert.equal(result.qualification,'not_evaluated');

@@ -19,6 +19,24 @@ test('single query uses existing gateway contract and records task receipt',asyn
  const result=await searchPlan(input,{...options,execute:async(req,opt)=>{calls++;assert.equal(req.operation,'person.search');assert.equal(req.input.max_pages,1);assert.ok(opt.timeoutMs<=60000);return receipt([row('a')]);}});
  assert.equal(calls,1);assert.equal(result.counts.named,1);assert.equal((await taskStatus(input)).operations.length,1);
 });
+test('group results retain actual filter contract and page selection evidence',async t=>{
+ const input=await setup(t,1);
+ const contract={applications:[{field:'location',method:'keyword_expansion',exact_field_filter:false}]};
+ const observations=[{page:1,selected:[],source:'visible_dom'}];
+ const warnings=[{code:'page_not_fully_observed',page:1}];
+ const opts={...options,execute:async()=>({status:'completed',data:{results:[row('a')],filter_contract:contract,filter_observations:observations,observation_warnings:warnings}})};
+ const result=await searchPlan(input,opts);
+ assert.deepEqual(result.groups[0].filter_contract,contract);
+ assert.deepEqual(result.groups[0].filter_observations,observations);
+ assert.deepEqual(result.groups[0].observation_warnings,warnings);
+ assert.deepEqual((await searchPlan(input,opts)).groups[0].filter_contract,contract);
+});
+test('missing filter evidence stays unknown in group results',async t=>{
+ const input=await setup(t,1);
+ const result=await searchPlan(input,{...options,execute:async()=>receipt([row('a')])});
+ assert.equal(result.groups[0].filter_contract,null);
+ assert.equal(result.groups[0].filter_observations,null);
+});
 test('cross-query dedup, replay makes zero platform calls, changed plan rejects',async t=>{
  const input=await setup(t);let calls=0;const opts={...options,execute:async()=>receipt(++calls===1?[row('a')]:[row('a'),row('b')])};
  const result=await searchPlan(input,opts);assert.equal(result.counts.named,2);assert.deepEqual(result.groups.map(g=>g.new_unique),[1,1]);

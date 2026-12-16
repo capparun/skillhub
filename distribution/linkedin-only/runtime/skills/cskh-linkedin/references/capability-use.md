@@ -76,6 +76,8 @@ Profile 主页返回的经历/教育文本可能缺失或截断；只有业务�
 ### Open to Work
 普通搜索 `scout` 的 candidates 与批量详情 `profile-read-batch` 提供 `openToWork`：status（publicly_visible / not_observed / unknown）、source、observed_at、evidence。主页还单独记录headline_signal。未观察到不代表没有求职意愿；仅招聘者可见的状态不能从普通页面保证获取，不作为硬排除条件。搜索卡仅检测明确alt/aria-label标识，不按绿色像素推断。旧游标没有该字段时保留unknown，不伪造观察时间。普通官方单人profile-read尚不承诺提供此字段。
 
+批量读取的 `identity_unclassified` 非空时，表示顶部原文无法可靠区分职位与地点；原文可供复核，不得自行填入 headline 或 location。
+
 ### 分页与诊断
 limit为累计唯一人数目标，maxPages为本次真实页数上限。滚动停滞但存在明确可用Next时可继续；observation_warnings记录未完整读取的页，completeness保持partial，不可声称全量。没有可靠下一页时停止。ok只表示命令协议成功，业务完成看status/completeness及stop_reason；task-execute续读使用返回resume中的account、provider、operation和input作为新request，新operation_id并沿用最新cursor，不复用旧游标。
 SalesNav doctor中的bridge只检查其安装运行时看到的浏览器连接，不代表SalesNav权益；普通person.search调用hunter-linkedin scout。doctor矛盾时先比对固定运行入口和contextId，不能仅凭SalesNav诊断断连就判定普通搜索不可用，也不能忽略共享浏览器确实断连。
@@ -84,7 +86,7 @@ SalesNav doctor中的bridge只检查其安装运行时看到的浏览器连接�
 顶层ok不能代替业务完成判断：blocked返回ok=false及非零退出码；partial返回ok=true、completed=false并保留数据，调用方分别统计completed、partial、blocked。execution_outcome_unknown不表示未派发，禁止据此重试；读取持久任务回执及恢复信息。旧运行时返回ok=true且data.status=blocked时，新插件转发层也按失败处理。任务CLI、插件输入及批量详情输入支持UTF-8 BOM。服务未运行返回task_bridge_service_unavailable，不应解释成账号public_id填写错误。
 
 ### 本机OpenCLI统一版本
-本候选固定使用OpenCLI 2.0.3，与本次验收机器现有服务对齐。其他机器升级前仍须核对谷露与服务版本。产品版本独立。LinkedIn与谷露都应使用各自产品固定入口及相同OpenCLI精确版本，共享本机19825上的一个daemon；禁止Agent自行改用全局旧CLI或备份runtime。多个安装副本不等于多个服务，但不同版本入口仍会争抢daemon，因此升级必须同时检查其他产品及全局入口。旧2.1.23候选仍固定2.0.1，不能继续用它启动后台服务来代替新版。不得自动删除旧安装或杀正在工作的daemon；Windows统一切换需停止业务后统一升级并做跨产品验收。
+使用产品固定入口。若多个工具共享本机 19825 桥接，核对活跃 daemon 与所用入口的 OpenCLI 版本是否一致。冲突时报告版本和入口，不切换到旧备份或全局 CLI，不自动删除安装或停止正在工作的服务。
 
 ### 匿名卡片详情读取
 
@@ -95,3 +97,5 @@ SalesNav doctor中的bridge只检查其安装运行时看到的浏览器连接�
 成功输出包含正式 profile_url、requested_profile_url、profile_reference，以及 identity_resolution（status=resolved、source=profile_topcard、requested_url、url、observed_reference、name、observed_at）。顶部标识不匹配或页面在读取中改变时返回 profile_identity_mismatch。详情内容 completeness 仍独立反映实际读取范围，身份解析成功不能代表工作经历已经完整。
 
 列表 limit 包含具名与带稳定标识的匿名人员。已采集同一人的别名与正式地址只计一次；批量 summary.selected_results_total 是成功请求数，results_total 是正式主页去重人数。续读沿用原 URL 输入和 checkpoint，不手改游标或清锁。任务报告中的 aliases 保留历史身份关联，正式交付显示已解析主页。
+
+OpenCLI 2.1.0 配合浏览器扩展 1.0.28 时，可用 `browser session list --profile <contextId>` 核对会话与标签。旧扩展返回 `extensionSessionsSupported=false` 时仅有 daemon 租约信息。命令超时后应核对原标签和业务结果；租约为空无法证明操作已取消。

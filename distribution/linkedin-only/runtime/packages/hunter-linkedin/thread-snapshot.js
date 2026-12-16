@@ -1,13 +1,22 @@
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import { AuthRequiredError, CommandExecutionError } from '@jackwener/opencli/errors';
-import { buildThreadSnapshot, canonicalizeThreadUrl, normalizeWhitespace, parseMaxScrolls } from './lib/thread-snapshot.js';
+import { buildThreadSnapshot, canonicalizeThreadUrl, identifyThreadRoute, normalizeWhitespace, parseMaxScrolls } from './lib/thread-snapshot.js';
+import { inspectMessageEntry } from './lib/message-entry.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export function inspectionScript(maxScrolls) {
+export function inspectionScript(maxScrolls, threadUrl) {
   return `(async () => {
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const visible = element => Boolean(element && element.getClientRects().length);
+    const authRequired = /linkedin\\.com\\/(login|checkpoint|authwall)/i.test(location.href)
+      || /captcha|verification required/i.test(document.body?.innerText || '');
+    const route = (${identifyThreadRoute.toString()})(location.href);
+    const expectedId = ${JSON.stringify(identifyThreadRoute(threadUrl).id)};
+    const sameThread = route.kind === 'thread' && route.id === expectedId;
+    if (authRequired || !sameThread) {
+      return {url: location.href, authRequired};
+    }
     const thread = [...document.querySelectorAll('[id^="message-thread-"]')].find(visible);
     const header = thread?.querySelector('#thread-detail-jump-target');
     const list = thread?.querySelector('[id^="message-list-"]');
@@ -35,6 +44,8 @@ export function inspectionScript(maxScrolls) {
       headerName: header?.querySelector('h2')?.innerText || '',
       headerProfileUrl: header?.querySelector('a[href*="/in/"]')?.href || '',
       messages,
+      scrollAttempts: attempts,
+      scrollStopReason: !list ? 'message_list_not_observed' : ${maxScrolls} === 0 ? 'scroll_disabled' : stable >= 3 ? 'height_stable' : 'scroll_limit',
       stable: ${maxScrolls} === 0 ? true : stable >= 3,
       authRequired: /linkedin\\.com\\/(login|checkpoint|authwall)/i.test(location.href) || /captcha|verification required/i.test(bodyText),
     };
@@ -47,16 +58,39 @@ export async function executeThreadSnapshot(page, args) {
   const maxScrolls = parseMaxScrolls(args.maxScrolls);
   await page.goto(threadUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await sleep(2500);
-  const observation = await page.evaluate(inspectionScript(maxScrolls));
+  const observation = await page.evaluate(inspectionScript(maxScrolls, threadUrl));
   if (observation?.authRequired) throw new AuthRequiredError('www.linkedin.com', 'LinkedIn thread-snapshot requires an active signed-in browser session');
-  if (canonicalizeThreadUrl(observation?.url || '') !== threadUrl) throw new CommandExecutionError('LinkedIn thread-snapshot blocked: thread_url_mismatch');
+  const observed = identifyThreadRoute(observation?.url);
+  if (observed.kind !== 'thread' || observed.id !== identifyThreadRoute(threadUrl).id) {
+    const route = observed.kind === 'thread' ? 'other_thread' : observed.kind;
+    throw new CommandExecutionError(`LinkedIn thread-snapshot blocked: thread_url_mismatch (${route})`);
+  }
   if (maxScrolls >= 4 && !observation.stable) throw new CommandExecutionError('LinkedIn thread history did not stabilize before maxScrolls');
-  const snapshot = buildThreadSnapshot(observation, expectedName, { selfName: args.selfName, expectedProfileUrl: args.expectedProfileUrl });
+  let snapshot;
+  try {
+    snapshot = buildThreadSnapshot(observation, expectedName, { selfName: args.selfName, expectedProfileUrl: args.expectedProfileUrl });
+  } catch (error) {
+    // Resolve only an opaque LinkedIn profile ID, and only from the verified
+    // target's own message button; never infer an alias from matching names.
+    let requestedProfile;
+    try { requestedProfile = new URL(args.expectedProfileUrl); } catch { throw error; }
+    if (!args.expectedProfileUrl || error.message !== 'LinkedIn thread-snapshot profile mismatch'
+      || requestedProfile.protocol !== 'https:' || requestedProfile.hostname !== 'www.linkedin.com'
+      || !/^\/in\/[^/]+\/?$/.test(requestedProfile.pathname)
+      || !/^https:\/\/www\.linkedin\.com\/in\/ACo[A-Za-z0-9_-]+\/?(?:\?.*)?$/.test(observation?.headerProfileUrl || '')) throw error;
+    await page.goto(args.expectedProfileUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await sleep(1200);
+    const verifiedMessageEntry = await page.evaluate(inspectMessageEntry, { profileUrl: args.expectedProfileUrl, expectedName });
+    snapshot = buildThreadSnapshot(observation, expectedName, { selfName: args.selfName, expectedProfileUrl: args.expectedProfileUrl, verifiedMessageEntry });
+  }
   const latestText = snapshot.messages.at(-1)?.text || '';
   return [{
     threadUrl, recipient: snapshot.recipient, profileUrl: snapshot.profileUrl,
     messageCount: snapshot.messages.length, latestText,
-    snapshotJson: JSON.stringify({ threadUrl, ...snapshot, extractedAt: new Date().toISOString(), source: 'hunter-linkedin-visible-thread' }),
+    snapshotJson: JSON.stringify({
+      threadUrl, ...snapshot,
+      historyObservation: { maxScrolls, attempts: observation.scrollAttempts, stopReason: observation.scrollStopReason },
+      extractedAt: new Date().toISOString(), source: 'hunter-linkedin-visible-thread' }),
   }];
 }
 

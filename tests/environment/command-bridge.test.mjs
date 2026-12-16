@@ -60,3 +60,45 @@ test('lifecycle records operation failure and cleanup failure truthfully',async(
  await assert.rejects(()=>withCommandBridge({pollMs:1,onLifecycle:e=>events.push(e),inspect:async()=>({running:active,runtime_ready:active,pid:42}),start:async()=>{active=true;return {pid:42,stop:async()=>{throw Object.assign(Error('cleanup'),{code:'cleanup_failed'});}};},run:async()=>{throw Error('business');}}),/cleanup/);
  assert.equal(events.at(-1).outcome,'failed');assert.equal(events.at(-1).cleanup,'failed');assert.equal(events.at(-1).error_code,'cleanup_failed');
 });
+
+test('a healthy legacy daemon is rejected before dispatch without replacing it',async()=>{
+ await assert.rejects(()=>withCommandBridge({
+  expectedVersion:'2.1.0',
+  inspect:async()=>({status:'ready',running:true,runtime_ready:true,pid:44,daemonVersion:'2.0.2'}),
+  start:()=>assert.fail('external daemon must be left alone'),
+  run:()=>assert.fail('legacy daemon must not receive browser work')
+ }),{code:'bridge_version_mismatch',message:/2\.0\.2/});
+});
+
+test('a matching daemon is reused',async()=>{
+ const result=await withCommandBridge({
+  expectedVersion:'2.1.0',
+  inspect:async()=>({status:'ready',running:true,runtime_ready:true,pid:44,daemonVersion:'2.1.0'}),
+  start:()=>assert.fail('matching daemon should be reused'),
+  run:async()=>true
+ });
+ assert.equal(result.started,false);
+ assert.equal(result.value,true);
+});
+
+test('a ready child is inspected before the first polling delay',async()=>{
+ let active=false,probes=0;
+ const result=await withCommandBridge({
+  waitMs:0,
+  inspect:async()=>{probes++;return {running:active,runtime_ready:active,pid:active?42:undefined};},
+  start:async()=>{active=true;return {pid:42,stop:async()=>{active=false;}};},
+  run:async()=>true
+ });
+ assert.equal(result.value,true);assert.equal(probes,2);assert.equal(active,false);
+});
+
+test('waits for module loading before probing, still checks HTTP and records cleanup',async()=>{
+ let loaded=false,probes=0;const events=[];
+ await withCommandBridge({onLifecycle:e=>events.push(e),inspect:async()=>{
+   if(++probes===1)return {running:false};
+   assert.ok(loaded);return {running:true,runtime_ready:true,pid:72};
+ },start:async()=>({pid:72,waitForLoad:async ms=>{assert.ok(ms>0);loaded=true;},stop:async()=>{}}),run:async()=>1});
+ assert.equal(events[0].timings.probes,2);
+ assert.equal(events[0].timings.run_ms,null);
+ for(const k of ['initial_probe_ms','launch_ms','daemon_seen_ms','run_ms','cleanup_ms'])assert.ok(Number.isFinite(events[1].timings[k]));
+});

@@ -7,8 +7,8 @@ await import('../../../node_modules/@jackwener/opencli/clis/linkedin/inbox.js');
 const upstream=getRegistry().get('linkedin/inbox').func;
 const url='https://www.linkedin.com/voyager/api/voyagerMessagingGraphQL/graphql?queryId=messengerConversations.abcdef&variables=(mailboxUrn:urn%3Ali%3Afsd_profile%3Atest)';
 function fixture({delay=19000,login=false,never=false,fetchError=false}={}){
- let time=0,nav=0,fetches=0,observations=0;
- const page={goto:async()=>{nav++;},wait:async v=>{if(typeof v==='object')time+=v.time*1000;},getCookies:async()=>[{name:'JSESSIONID',value:'"fixture"'}],evaluate:async expression=>{
+ let time=0,nav=0,fetches=0,observations=0; const numericWaits=[];
+ const page={goto:async()=>{nav++;},wait:async v=>{if(typeof v==='object')time+=v.time*1000;else numericWaits.push(v);},getCookies:async()=>[{name:'JSESSIONID',value:'"fixture"'}],evaluate:async expression=>{
   if(expression.includes('function findMessagingApiUrl')){
    observations++;
    return {session:'fixture',data:vm.runInNewContext(expression,{location:{pathname:login?'/checkpoint/challenge':'/messaging/'},performance:{getEntriesByType:()=>never||time<delay?[]:[{name:url}]},decodeURIComponent})};
@@ -17,7 +17,7 @@ function fixture({delay=19000,login=false,never=false,fetchError=false}={}){
   if(fetchError)return {error:'HTTP 500'};
   return {json:{included:[{$type:'com.linkedin.messenger.Conversation',backendUrn:'urn:li:messagingThread:test',title:'Test',lastActivityAt:1}]}};
  }};
- return {page,now:()=>time,counts:()=>({time,nav,fetches,observations})};
+ return {page,numericWaits,now:()=>time,counts:()=>({time,nav,fetches,observations})};
 }
 test('real upstream locator accepts sync mailbox request after delayed render',async()=>{
  const f=fixture();const result=await withInboxRequestWait(upstream,{now:f.now})(f.page,{limit:3});
@@ -25,7 +25,7 @@ test('real upstream locator accepts sync mailbox request after delayed render',a
  assert.deepEqual(f.counts(),{time:19000,nav:1,fetches:1,observations:20});
 });
 test('ready upstream request has no extra sleep',async()=>{
- const f=fixture({delay:0});await withInboxRequestWait(upstream,{now:f.now})(f.page,{limit:3});assert.equal(f.counts().time,0);
+ const f=fixture({delay:0});await withInboxRequestWait(upstream,{now:f.now})(f.page,{limit:3});assert.equal(f.counts().time,0);assert.deepEqual(f.numericWaits,[]);
 });
 test('timeout stops before API, without navigation retry',async()=>{
  const f=fixture({never:true});await assert.rejects(()=>withInboxRequestWait(upstream,{now:f.now,timeoutMs:2500})(f.page,{limit:3}),e=>e.code==='inbox_not_ready');
@@ -69,4 +69,17 @@ test('invocations do not share the readiness budget or result',async()=>{
 });
 test('nonpositive and unbounded budgets are rejected before execution',()=>{
  for(const timeoutMs of [0,-1,Infinity,NaN])assert.throws(()=>withInboxRequestWait(upstream,{timeoutMs}),RangeError);
+});
+
+test('timing reports only phase durations and counts for the pinned upstream flow',async()=>{
+ const f=fixture({delay:4000});
+ const goto=f.page.goto,evaluate=f.page.evaluate;
+ f.page.goto=async()=>{await goto();await f.page.wait({time:1});};
+ f.page.evaluate=async expression=>{
+  if(expression.includes('function fetchMessagingApi'))await f.page.wait({time:2});
+  return evaluate(expression);
+ };
+ const events=[];
+ await withInboxRequestWait(upstream,{now:f.now,onTiming:event=>events.push(event)})(f.page,{limit:3});
+ assert.deepEqual(events,[{navigation_ms:1000,locator_ms:3000,locator_observations:4,read_ms:2000,elapsed_ms:6000}]);
 });

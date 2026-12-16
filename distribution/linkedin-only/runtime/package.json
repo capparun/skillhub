@@ -11,7 +11,7 @@
   ],
   "dependencies": {
     "@cskh/linkedin-salesnav": "2.1.2",
-    "@jackwener/opencli": "2.0.3",
+    "@jackwener/opencli": "2.1.0",
     "hunter-linkedin": "2.0.10"
   },
   "overrides": {

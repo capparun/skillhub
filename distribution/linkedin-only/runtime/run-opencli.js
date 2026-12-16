@@ -1,3 +1,4 @@
+import {inspectFailedSession} from './packages/hunter-linkedin/lib/session-diagnostic.js';
 import {requiresEnvironment} from './environment-policy.mjs';
 import {withProfileLock,inspectProfileLock,isHeldHere} from './packages/linkedin-workflow/src/profile-lock.mjs';
 import {anyPaused,requireActive} from './packages/linkedin-workflow/src/review-state.mjs';
@@ -7,12 +8,12 @@ import os from 'node:os';
 import { installLinkedInCompatibility } from './linkedin-compat.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-/** Pinned 2.0 host: load explicit product plugins, never discover shared user plugins. */
+/** Pinned OpenCLI host: load explicit product plugins, never discover shared user plugins. */
 export async function runOpencli(pluginRoots) {
   const entry = import.meta.resolve('@jackwener/opencli');
   const packageRoot = path.resolve(path.dirname(fileURLToPath(entry)), '../..');
   const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
-  if (metadata.version !== '2.0.3') throw new Error(`需要项目 OpenCLI 2.0.3，实际为 ${metadata.version}`);
+  if (metadata.version !== '2.1.0') throw new Error(`需要项目 OpenCLI 2.1.0，实际为 ${metadata.version}`);
   const { isIgnorableDaemonPortEnv, unsupportedDaemonPortEnvMessage } = await import(new URL('./constants.js', entry));
   const { isSupportedNodeVersion } = await import(new URL('./runtime-detect.js', entry));
   if (!isSupportedNodeVersion(process.version)) throw new Error(`OpenCLI 不支持 Node.js ${process.version}`);
@@ -74,7 +75,16 @@ export async function runOpencli(pluginRoots) {
         if(anyPaused()) throw Error('account_paused_select_explicit_profile');
         return original(page,...args);
       }
-      const run=()=>original(page,...args);
+      const run=async()=>{
+        try { return await original(page,...args); }
+        catch (error) {
+          if (['linkedin/profile-read','linkedin/profile-experience','hunter-linkedin/profile-education'].includes(command.site+'/'+command.name)) {
+            const snapshot = await inspectFailedSession(page,error);
+            if (snapshot) process.stderr.write(JSON.stringify({event:'adapter_session_diagnostic',...snapshot})+'\n');
+          }
+          throw error;
+        }
+      };
       if (isHeldHere(profile)) { requireActive(profile); return run(); }
       // The task gateway already owns the same lock in the direct parent process.
       if (process.env.HUNTER_GATEWAY_PARENT===String(process.ppid)) {
@@ -95,7 +105,8 @@ export async function runOpencli(pluginRoots) {
   const siteIndex=argv.findIndex(arg=>['linkedin','hunter-linkedin','browser','profile'].includes(arg));
   if (siteIndex>=0 && argv[siteIndex]!=='profile' && !argv.includes('--help') && anyPaused()) {
     const site=argv[siteIndex], command=getRegistry().get(site+'/'+argv[siteIndex+1]);
-    if (site==='browser' || site==='linkedin' || command?.browser !== false) {
+    const isSessionInspection = site === 'browser' && argv[siteIndex+1] === 'session' && argv[siteIndex+2] === 'list';
+    if (!isSessionInspection && (site==='browser' || site==='linkedin' || command?.browser !== false)) {
       const {resolveProfileSelection}=await import(new URL('./browser/profile.js',entry));
       const flag=argv.findIndex(arg=>arg==='--profile' || arg.startsWith('--profile='));
       const profile=flag<0?undefined:argv[flag]==='--profile'?argv[flag+1]:argv[flag].slice(10);
@@ -117,9 +128,18 @@ export async function runOpencli(pluginRoots) {
       const {withCommandBridge,startCommandBridge}=await import('./command-bridge.mjs');
       try {
         await withCommandBridge({
+          expectedVersion:metadata.version,
           onLifecycle:event=>process.stderr.write(JSON.stringify(event)+"\n"),
           start:()=>startCommandBridge({daemon:path.join(packageRoot,'dist','src','daemon.js')}),
-          run:()=>runCli(builtin,path.join(os.homedir(),'.opencli','clis'))
+          run:async()=>{
+            const timed=process.env.HUNTER_INBOX_TIMING==='1'&&argv[siteIndex]==='linkedin'&&argv[siteIndex+1]==='inbox';
+            const cliStarted=Math.round(process.uptime()*1000);
+            try{return await runCli(builtin,path.join(os.homedir(),'.opencli','clis'));}
+            finally{
+              if(timed)process.stderr.write(JSON.stringify({event:'linkedin_inbox_cli_timing',
+                cli_started_at_ms:cliStarted,cli_ended_at_ms:Math.round(process.uptime()*1000)})+'\n');
+            }
+          }
         });
       } catch(error) {
         console.log(JSON.stringify({ok:false,error:{code:error.code??'command_bridge_failed',message:error.message},retry_allowed:false}));

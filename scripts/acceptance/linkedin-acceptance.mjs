@@ -48,16 +48,26 @@ export async function main(args) {
   const directory=path.resolve(rest[0]),script=path.resolve(rest[1]);
   if(!fs.statSync(script).isFile()||! /\.(mjs|cjs|js)$/.test(script))throw Error('node_script_required');
   // Exclusive directory claim: never overwrite logs or silently repeat a command.
+  fs.mkdirSync(path.dirname(directory),{recursive:true,mode:0o700});
   fs.mkdirSync(directory,{mode:0o700});
+  fs.writeFileSync(path.join(directory,'started.json'),JSON.stringify({
+    wrapper_pid:process.pid,started_at:new Date().toISOString(),script,
+    recommended_timeout_seconds:600,retry_allowed:false
+  }),{flag:'wx',mode:0o600});
   const stdout=path.join(directory,'stdout.txt'),stderr=path.join(directory,'stderr.txt');
   const out=fs.openSync(stdout,'wx',0o600);let err;
+  // The host can terminate the wrapper while spawnSync is waiting. Never infer an exit code.
   const started=Date.now();let child;
+  const pending={state:'outcome_unknown',final:false,ok:false,exit_code:null,elapsed_ms:null,
+    started_at:new Date(started).toISOString(),wrapper_pid:process.pid,stdout,stderr,retry_allowed:false};
+  fs.writeFileSync(path.join(directory,'result.json'),JSON.stringify(pending,null,2)+'\n',{flag:'wx',mode:0o600});
   try{
    err=fs.openSync(stderr,'wx',0o600);
    child=spawnSync(process.execPath,[script,...rest.slice(2)],{env:childEnvironment(),stdio:['ignore',out,err]});
   }finally{fs.closeSync(out);if(err!==undefined)fs.closeSync(err);}
-  const result={ok:!child.error&&child.status===0,exit_code:child.status,signal:child.signal??null,error:child.error?.code??null,elapsed_ms:Date.now()-started,stdout,stderr,log_format:'raw_child_bytes',tls_verification:true,retry_allowed:false};
-  fs.writeFileSync(path.join(directory,'result.json'),JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
+  const result={...pending,state:child.status===null?'outcome_unknown':'exited',final:true,finished_at:new Date().toISOString(),ok:!child.error&&child.status===0,exit_code:child.status,signal:child.signal??null,error:child.error?.code??null,elapsed_ms:Date.now()-started,stdout,stderr,log_format:'raw_child_bytes',tls_verification:true,retry_allowed:false};
+  fs.writeFileSync(path.join(directory,'result.tmp'),JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
+  fs.renameSync(path.join(directory,'result.tmp'),path.join(directory,'result.json'));
   process.exitCode=child.status??2;
   return result;
  }
@@ -72,5 +82,5 @@ export async function main(args) {
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
  try{const result=await main(process.argv.slice(2));if(result)console.log(JSON.stringify(result).replace(/[^\x20-\x7e]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));}
- catch(error){console.log(JSON.stringify({ok:false,error:error.code??error.message,retry_allowed:false}));process.exitCode=2;}
+ catch(error){console.log(JSON.stringify({ok:false,error:error.code??error.message,stage:error.syscall??process.argv[2],path:error.path,log_dir:process.argv[2]==="run-logged"?process.argv[3]:undefined,retry_allowed:false}));process.exitCode=2;}
 }

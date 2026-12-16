@@ -47,3 +47,17 @@ test('logged runner refuses existing log directory without dispatch',t=>{
  const p=spawnSync(process.execPath,[helper,'run-logged',dir,script],{encoding:'utf8'});
  assert.notEqual(p.status,0);assert.equal(fs.existsSync(marker),false);
 });
+
+test('logged runner persists a non-retryable unknown receipt before dispatch',t=>{
+ const dir=temp(t),script=path.join(dir,'check.mjs'),logs=path.join(dir,'logs');
+ fs.writeFileSync(script,"import fs from 'node:fs';console.log(fs.readFileSync(process.argv[2],'utf8'));");
+ const file=path.join(logs,'result.json');
+ const p=spawnSync(process.execPath,[helper,'run-logged',logs,script,file],{encoding:'utf8'});
+ assert.equal(p.status,0,p.stderr);
+ const pending=JSON.parse(fs.readFileSync(path.join(logs,'stdout.txt'),'utf8'));
+ assert.equal(pending.final,false);assert.equal(pending.exit_code,null);
+ assert.equal(pending.state,'outcome_unknown');assert.equal(pending.retry_allowed,false);
+ const completed=JSON.parse(fs.readFileSync(file,'utf8'));
+ assert.equal(completed.final,true);assert.equal(completed.exit_code,0);
+ assert.equal(completed.state,'exited');
+});

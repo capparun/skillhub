@@ -24,7 +24,7 @@ export function prepareFirstMessageRequest(input = {}) {
 export function validateFirstMessageCompose(state = {}, request = {}) {
   if (!norm(state.recipientName)) return { valid: false, reason: 'recipient_not_ready' };
   if (norm(state.recipientName) !== norm(request.expectedName)) return { valid: false, reason: 'recipient_mismatch' };
-  if (!/\b1st\b/i.test(`${state.connectionDegree || ''} ${state.pageText || ''}`)) return { valid: false, reason: 'not_first_degree' };
+  if (state.profileFirstDegree !== true) return { valid: false, reason: 'first_degree_not_observed' };
   if (!state.editorVisible || !state.sendButtonVisible) return { valid: false, reason: 'compose_controls_missing' };
   return { valid: true, reason: 'compose_ready' };
 }

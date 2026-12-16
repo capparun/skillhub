@@ -17,7 +17,7 @@ try {
   const runtime=fs.realpathSync(path.join(state,'packages','soho-sourcing','runtime'));
   if(!runtime.startsWith(state+path.sep))throw Error('Runtime outside selected installation');
   const version=JSON.parse(fs.readFileSync(path.join(runtime,'node_modules','@jackwener','opencli','package.json'),'utf8')).version;
-  if(version!=='2.0.3')throw Error('Unvalidated OpenCLI version; no startup attempted');
+  if(version!=='2.1.0')throw Error('Unvalidated OpenCLI version; no startup attempted');
   const result=await ensureWindowsBridge({runtime});
   console.log(JSON.stringify({ok:result.status==='ready',data:result,installation:state}));
   if(result.status!=='ready')process.exitCode=2;

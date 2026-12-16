@@ -17,3 +17,17 @@ test('fixed CLI accepts input without a browser or lifecycle events',async()=>{
  assert.equal(result.status,0,result.stderr+result.stdout);const receipt=JSON.parse(result.stdout);assert.equal(receipt.ok,true);assert.equal(receipt.data.platform_reads,0);assert.equal(receipt.data.items[0].parsed.location,'Greater Indore Area');assert.doesNotMatch(result.stderr,/bridge_lifecycle/);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('background evidence is explicitly distinct from visible text',()=>{
+ const e=captureCardEvidence({...row,card_source:'background_dom'});
+ assert.equal(e.representation,'background_dom_paragraphs');
+ assert.deepEqual(e.raw_lines,row.rawLines);
+});
+test('background header preserves name without inventing a degree and keeps replay consistent',()=>{
+ for(const [header,degree] of [['Test Person',''],['Test Person·2nd','2nd'],['Test Person • 3rd+','3rd+'],['Test Person 1st','1st'],['测试姓名 • 2 度','2nd'],['测试姓名 • 3 度 +','3rd+']]){
+  const rawLines=[header,'Project Manager','London'];
+  const parsed=parse(rawLines.join('\n'),'background_dom');
+  assert.deepEqual(parsed,{name:header.startsWith('测试')?'测试姓名':'Test Person',title:'Project Manager',location:'London',degree});
+  const card_evidence=captureCardEvidence({...row,rawLines,card_source:'background_dom'});
+  assert.equal(replaySearchCards({candidates:[{...row,...parsed,headline:parsed.title,card_evidence}]},parse).items[0].matches_previous,true);
+ }
+});

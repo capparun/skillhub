@@ -403,6 +403,10 @@
             "profile_url"
           ],
           "properties": {
+            "full_observation": {
+              "type": "boolean",
+              "default": false
+            },
             "profile_url": {
               "type": "string"
             }

@@ -1,6 +1,6 @@
 // Exact observed surfaces only. No feed-wide /in/ link guessing.
 export function readOwnProfile(data) {
-  if (data.url !== 'https://www.linkedin.com/feed/' && data.url !== 'https://www.linkedin.com/feed') return null;
+  if (!/^https:\/\/www\.linkedin\.com\/feed(?:\/foryou)?\/?$/.test(data.url)) return null;
   const lines = (data.snapshot ?? '').split('\n');
   const start = lines.findIndex(l => /<aside aria-label=Sidebar\s*\/>/.test(l));
   if (start < 0) return null;

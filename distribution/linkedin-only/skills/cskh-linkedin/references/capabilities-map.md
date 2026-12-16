@@ -1,4 +1,4 @@
-# LinkedIn 能力全景（86 个已注册命令）
+# LinkedIn 能力全景
 
 安装后先读这一页，再决定用哪个命令；不要凭文件名猜测，也不要把"已注册"当成"当前账号可用"。
 
@@ -6,7 +6,7 @@
 
 | 你要的东西 | 用什么 |
 | --- | --- |
-| 全部命令的一句话清单（86 行） | `node scripts/opencli.mjs hunter-linkedin capability-catalog --summary -f json` |
+| 全部命令的一句话清单 | `node scripts/opencli.mjs hunter-linkedin capability-catalog --summary -f json` |
 | 某个命令的参数与契约 | `node scripts/opencli.mjs hunter-linkedin capability-catalog --command "linkedin profile-read" -f json` |
 | 统一网关支持哪些操作 | `node scripts/opencli.mjs hunter-linkedin capabilities -f json` |
 | 本页判断"能不能做/该用哪个"，不做参数校验 | 直接看下面分组表 |
@@ -17,7 +17,7 @@
 
 | 场景 | 优先 | 不要用 |
 | --- | --- | --- |
-| 带地点/人脉/公司/学校/行业/语言筛选的人才搜索 | `hunter-linkedin scout` | `linkedin people-search`（只支持关键词） |
+| 带人脉/公司/学校等条件的人才搜索；普通账号地点/行业/语言为关键词增强 | `hunter-linkedin scout` | `linkedin people-search`（只支持关键词） |
 | 已有明确主页 URL，读多人的经历/教育 | `hunter-linkedin profile-read-batch`（带预算、续读、逐人落盘） | 循环调 `linkedin profile-read`（每人多次导航） |
 | 单个公开主页的区块概览 | `linkedin profile-read` | `profile-read-batch`（杀鸡用牛刀） |
 | 需要记录、可恢复、可评估的多步寻访 | `task-create` → `task-execute` → `task-assess` | 直接 `execute`（只有单次回执，无台账） |
@@ -46,7 +46,7 @@
 
 | 命令 | 用途 | 前置 / 成本 | 备注 |
 | --- | --- | --- | --- |
-| `hunter-linkedin scout` | 增强搜索：地点/人脉/公司/学校/行业/语言筛选，输出统一 schema | 消耗 LinkedIn 商用搜索额度（CUL）；`limit` 是累计目标，`maxPages` 是本次页数 | 带游标续读与匿名卡策略 |
+| `hunter-linkedin scout` | 人才搜索：支持人脉/公司/学校等条件；普通账号的地点/行业/语言为关键词增强，非精确筛选 | `limit` 是累计目标，`maxPages` 是本次页数 | 按 `filter_contract` 与页面选中证据报告筛选；带游标续读与匿名卡策略 |
 | `linkedin people-search` | 关键词搜索人（不支持 faceted 筛选） | 消耗 CUL | 简单关键词时可用 |
 | `linkedin connections` | 列出自己的一度人脉（姓名/职位/主页） | 只读 | 适合"我认识谁"类需求 |
 | `linkedin sent-invitations` | 列出已发出、待处理的邀请 | 只读 | CRM 对账用 |
@@ -60,7 +60,7 @@
 | `linkedin profile-experience` | 经历锚点页（`/details/experience/`）逐条 | 1 次导航 | 需要完整经历时读它 |
 | `linkedin profile-projects` | 项目锚点页 | 1 次导航 | 项目经历 |
 | `hunter-linkedin profile-education` | 教育锚点页（`/details/education/`） | 1 次导航 | 内置 opencli 无此命令 |
-| `hunter-linkedin profile-read-batch` | 一个会话内顺序读多人；预算、检查点、`profiles.jsonl` 逐人落盘 | 每人 2 次导航；节奏等待计入 `--budget` | 稳态每次 3–5 人，失败不自动重试 |
+| `hunter-linkedin profile-read-batch` | 一个会话内顺序读多人；预算、检查点、`profiles.jsonl` 逐人落盘 | 每人通常导航主页、经历详情与教育详情；节奏等待计入 `--budget` | 稳态每次 3–5 人，失败不自动重试 |
 | `linkedin profile-analytics` | 主页仪表盘指标（浏览、曝光、搜索出现次数） | 通常仅本人可见 | 不是候选人评估 |
 | `linkedin posts` | 导出主页动态及互动数据 | 1 次导航 | 内容侧证据 |
 | `linkedin post-analytics` | 汇总可见动态计数 | 1 次导航 | 不生成评分 |

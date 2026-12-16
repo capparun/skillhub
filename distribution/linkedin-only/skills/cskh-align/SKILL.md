@@ -44,7 +44,7 @@ allowed-tools:
 
 搜索失败不得回写或改变已经确认的 Align 结果。
 
-客户可选 Gllue 库内寻访由交接后的 `cskh-sourcing` 分发器检查启用配置并询问，不在 Align 内检查页面或执行查询。仅启用的客户会出现此步骤；Gllue 报告后是否继续外部搜索仍需用户决定。保留单一 SourcingRequest 交接，不额外并发交接 Gllue 与 LinkedIn。
+只交接一份 SourcingRequest。可选内部人才库由寻访分发器在用户确认后串行调用，画像阶段不访问任何人才库。
 
 ## 输入
 

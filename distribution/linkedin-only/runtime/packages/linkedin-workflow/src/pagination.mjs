@@ -97,7 +97,7 @@ export async function collectPages(task, transport, context, { limit, max_pages 
       }
       emptyFrames = 0;
       if (!Array.isArray(frame.slots) || frame.slots.length > 100 || new Set(frame.slots.map(slot => slot.index)).size !== frame.slots.length) fail('page_changed');
-      if (!frame.slots.length) { if (++attemptsWithoutProgress >= 8) fail('page_not_ready'); await sleep(1000); continue; }
+      if (!frame.slots.length && frame.visibility !== 'hidden') { if (++attemptsWithoutProgress >= 8) fail('page_not_ready'); await sleep(1000); continue; }
       let progress = false;
       for (const slot of frame.slots) {
         if (!Number.isInteger(slot.index) || slot.index < 0 || slot.index >= frame.slots.length) fail('page_changed');
@@ -113,7 +113,7 @@ export async function collectPages(task, transport, context, { limit, max_pages 
         if (results.length >= limit) break;
       }
       const missing = frame.slots.find(slot => !covered[`${page}:${slot.index}`]);
-      if (!missing) {
+      if (!missing && frame.slots.length) {
         pagesRead++; completedPages.add(page); attemptsWithoutProgress = 0;
         if (!paging.next) { completed = true; stopReason = 'available_window_end'; break; }
         page++;
@@ -130,12 +130,29 @@ export async function collectPages(task, transport, context, { limit, max_pages 
         // query once. Each action is bounded to one attempt, including when
         // re-entry makes the page hidden. Never revisit the homepage here.
         // The next frame still passes identity/query/page checks above.
-        if ((!cardRecovery || frame.visibility === 'hidden' && !cardRecovery.activation_attempted) && attemptsWithoutProgress >= 2 && !results.length
+        const recoveryOnPage = cardRecovery?.page === page ? cardRecovery : null;
+        const noObservedSlotsOnPage = !Object.keys(covered).some(key => key.startsWith(`${page}:`));
+        if ((!recoveryOnPage || frame.visibility === 'hidden' && !recoveryOnPage.activation_attempted)
+            && attemptsWithoutProgress >= 2 && noObservedSlotsOnPage
             && frame.slots.every(slot => !slot.href && !slot.name) && (transport.open || transport.activateSearchPage)) {
           const hidden = frame.visibility === 'hidden';
-          cardRecovery = { reason: hidden ? 'hidden_page_deferred_cards' : 'unmaterialized_result_cards', action: hidden ? 'activate_owned_search_once' : 'reopen_same_query_once', page, attempts: (cardRecovery?.attempts ?? 0) + 1, activation_attempted: hidden, ...(cardRecovery ? { previous_action: cardRecovery.action } : {}) };
+          cardRecovery = { reason: hidden ? 'hidden_page_deferred_cards' : 'unmaterialized_result_cards', action: hidden ? 'activate_owned_search_once' : 'reopen_same_query_once', page, attempts: (recoveryOnPage?.attempts ?? 0) + 1, activation_attempted: hidden, ...(recoveryOnPage ? { previous_action: recoveryOnPage.action } : {}) };
           if (hidden) {
-            if (!transport.activateSearchPage || !(await transport.activateSearchPage(context)).visible) fail('window_not_visible');
+            if (!transport.activateSearchPage) fail('window_not_visible');
+            const activated = await transport.activateSearchPage(context);
+            const samePage = activated.url === frame.url;
+            let visible = activated.visible === true;
+            cardRecovery.visibility_checks = [{ same_page: samePage, visible }];
+            if (!samePage) fail('page_changed');
+            for (let attempt = 0; !visible && transport.readPageVisibility && attempt < 2; attempt++) {
+              await sleep(350);
+              const observation = await transport.readPageVisibility(context);
+              const samePage = observation.url === frame.url;
+              visible = observation.visibility === 'visible';
+              cardRecovery.visibility_checks.push({ same_page: samePage, visible });
+              if (!samePage) fail('page_changed');
+            }
+            if (!visible) fail('window_not_visible');
           } else {
             if (!transport.open) fail('page_incomplete');
             navigationPending = true;
@@ -146,14 +163,17 @@ export async function collectPages(task, transport, context, { limit, max_pages 
           continue;
         }
         if (attemptsWithoutProgress >= 8) fail('page_incomplete');
-        if (!(await transport.scrollResultSlot(missing.index, context)).dispatched) fail('page_changed');
+        if (missing && !(await transport.scrollResultSlot(missing.index, context)).dispatched) fail('page_changed');
         await sleep(350);
       }
       if (step === 299) fail('page_incomplete');
     }
   } catch (error) {
     stopReason = error.code ?? 'collection_interrupted';
-    interruption = { code: stopReason, stage: 'collect_results', recovery: 'resume_with_same_account_and_query' };
+    interruption = {
+      code: stopReason, stage: 'collect_results', recovery: 'resume_with_same_account_and_query',
+      ...(stopReason === 'window_not_visible' ? { next_action: 'make_opencli_chrome_window_visible' } : {}),
+    };
   }
   let cursor = null;
   if (!completed) {
@@ -173,14 +193,21 @@ export async function searchPage(input, transport, options = {}) {
   if (!Number.isInteger(limit) || limit <= task.results.length || limit > 2500 || !Number.isInteger(max_pages) || max_pages < 1 || max_pages > 10) fail('invalid_input');
   const normalized = normalizeFilters(task.search_type, task.filters);
   if (!matchesFilters(task.query, { keywords: task.keywords, filters: queryFilters(normalized) }) || queryFingerprint(task.query, task.search_type, task.binding) !== task.query_fingerprint) fail('query_mismatch');
-  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, { ...options, searchOnly: task.collection_provider === 'salesnav_read_api' });
+  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, { ...options, searchOnly: true });
   if (task.collection_provider === 'salesnav_read_api') {
     if (task.search_type !== 'lead' || Object.keys(task.filters).length || !transport.readLeadSearchApi) fail('unsupported');
     const {keywordLeadRead}=await import('./lead-api.mjs');
     return keywordLeadRead({...input,keywords:task.keywords,filters:{},limit,max_pages},check,transport,{profile:input.profile,session:`salesnav-api-resume-${randomUUID()}`},{...options,previous:task});
   }
   const access = task.search_type === 'account' ? 'account_search_access' : 'lead_search_access';
-  if (check.identity_match !== true || check[access].status !== 'available' || check.account_binding.status !== 'observed') fail('account_unconfirmed');
+  if (check.identity_match !== true || check.salesnav_access.status !== 'available' || check.account_binding.status !== 'observed') {
+    const details = {
+      stage: 'account_check', identity_match: check.identity_match,
+      binding_status: check.account_binding.status, access: check.salesnav_access,
+      target_access: check[access], last_marker: check.evidence?.at(-1)?.marker ?? null,
+    };
+    throw Object.assign(new Error('Sales Navigator resume account precheck failed'), { code: 'account_unconfirmed', details });
+  }
   const context = { profile: input.profile, session: `salesnav-resume-${randomUUID()}` };
   await transport.open(restoreURL(task), context);
   return collectPages({ ...task, operation: 'search-page' }, transport, context, { ...options, limit, max_pages });

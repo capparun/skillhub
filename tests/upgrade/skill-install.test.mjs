@@ -47,7 +47,7 @@ test('real installer persists missing-source failure and preserves existing dest
   const r=spawnSync(process.execPath,[path.join(pkg,'install.mjs'),'--skills-dir',target,'--state-dir',state],{encoding:'utf8',timeout:5000});
   assert.notEqual(r.status,0);assert.match(r.stderr,/Source Skill missing/);
   assert.match(fs.readFileSync(path.join(target,'cskh-align/SKILL.md'),'utf8'),/preserved/);
-  const logs=fs.readdirSync(path.join(state,'installation-logs'));assert.equal(logs.length,1);
+  const logs=fs.readdirSync(path.join(state,'installation-logs')).filter(name=>name.endsWith('.jsonl'));assert.equal(logs.length,1);
   const events=fs.readFileSync(path.join(state,'installation-logs',logs[0]),'utf8').trim().split('\n').map(JSON.parse);
   assert.ok(events.some(e=>e.stage==='preflight'&&e.status==='failed'&&e.code==='skill_source_invalid'));
   assert.ok(events.some(e=>e.status==='process-exit'&&e.exit_code!==0));
@@ -64,7 +64,7 @@ test('real installer receipt write failure restores every replaced Skill and ori
   const target=path.join(root,'skills'),state=path.join(root,'state');
   for(const {id} of manifest.skills){skill(path.join(pkg,'skills',id),id,'new');skill(path.join(target,id),id,'old');}
   fs.mkdirSync(path.join(state,'installations'),{recursive:true});const receipt=path.join(state,'installations/soho-sourcing.json');const originalReceipt=JSON.stringify({product:'soho-sourcing',skillTargets:[target],previous:'preserved'});fs.writeFileSync(receipt,originalReceipt);
-  const shim=path.join(root,'fault.cjs');fs.writeFileSync(shim,`const fs=require('node:fs');const original=fs.writeFileSync;fs.writeFileSync=function(p,...args){if(String(p)===${JSON.stringify(receipt)})throw Object.assign(Error('simulated disk full'),{code:'ENOSPC'});return original.call(this,p,...args);};`);
+  const shim=path.join(root,'fault.cjs');fs.writeFileSync(shim,`const fs=require('node:fs');const original=fs.writeFileSync;fs.writeFileSync=function(p,...args){if(String(p).startsWith(${JSON.stringify(receipt+'.next-')}))throw Object.assign(Error('simulated disk full'),{code:'ENOSPC'});return original.call(this,p,...args);};`);
   const r=spawnSync(process.execPath,['--require',shim,path.join(pkg,'install.mjs'),'--skills-dir',target,'--state-dir',state],{encoding:'utf8',timeout:5000});
   assert.notEqual(r.status,0);assert.match(r.stderr,/simulated disk full/);
   for(const {id} of manifest.skills)assert.match(fs.readFileSync(path.join(target,id,'SKILL.md'),'utf8'),/old/);

@@ -24,7 +24,7 @@ for (const [serverUrl,failSummary] of [[null,false],['https://private.example',f
  for(const dir of targets)assert.match(fs.readFileSync(path.join(dir,'cskh-fixture/SKILL.md'),'utf8'),/new/);
  const receipt=JSON.parse(fs.readFileSync(path.join(state,'installations/soho-sourcing.json')));
  assert.deepEqual(receipt.skillTargets,targets);assert.equal(receipt.serverUrl,serverUrl??'https://hunterskill.zeabur.app');assert.equal(receipt.updateCredential,serverUrl?'secret-never-log':null);
- const logNames=fs.readdirSync(path.join(state,'installation-logs'));
+ const logNames=fs.readdirSync(path.join(state,'installation-logs')).filter(name=>name.endsWith('.jsonl'));
  assert.equal(logNames.length,1);
  const logText=fs.readFileSync(path.join(state,'installation-logs',logNames[0]),'utf8');
  assert.ok(!logText.includes('secret-never-log'));

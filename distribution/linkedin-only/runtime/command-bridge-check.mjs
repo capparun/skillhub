@@ -6,9 +6,10 @@ const args=process.argv.slice(2);
 try{
  if(args.length&&!(args.length===2&&args[0]==='--state-dir'))throw Error('Usage: command-bridge-check.mjs [--state-dir <stateRoot>]');
  const installation=resolveInstallation({stateDir:args[1]});
- const select=s=>({status:s.status,pid:s.pid??null,uptime:s.uptime??null,running:s.running,runtime_ready:s.runtime_ready});
+ const select=s=>({status:s.status,pid:s.pid??null,daemonVersion:s.daemonVersion??null,uptime:s.uptime??null,running:s.running,runtime_ready:s.runtime_ready});
  const baseline=await inspectWindowsEnvironment();
  const session=await withCommandBridge({
+  expectedVersion:installation.opencliVersion,
   start:()=>startCommandBridge(installation),
   run:async initial=>{
    const snapshots=[select(initial)];

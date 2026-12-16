@@ -16,6 +16,17 @@ export function runtimeFailure(error = {}) {
   const diagnostic = {};
   const stage = token(error.details?.stage) ?? Object.keys(error.timing?.stages ?? {}).filter(k => k !== 'cleanup').map(token).filter(Boolean).at(-1);
   if (stage) diagnostic.stage = stage;
+  if (stage === 'account_check') {
+    const { identity_match, binding_status, access, target_access, last_marker } = error.details ?? {};
+    if (typeof identity_match === 'boolean') diagnostic.identity_match = identity_match;
+    for (const [key, value] of Object.entries({
+      binding_status, workspace_reason: access?.reason ?? access?.salesnav_access?.reason,
+      target_reason: target_access?.reason, last_marker,
+    })) {
+      const safeValue = token(value);
+      if (safeValue) diagnostic[key] = safeValue;
+    }
+  }
   const phase = token(error.execution?.phase); if (phase) diagnostic.phase = phase;
   if (['closed', 'failed', 'not_needed'].includes(error.execution?.cleanup?.status)) diagnostic.cleanup = error.execution.cleanup.status;
   if (Number.isFinite(error.timing?.total) && error.timing.total >= 0) diagnostic.elapsed_ms = Math.round(error.timing.total);

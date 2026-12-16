@@ -16,7 +16,7 @@ export function resolveInstallation({stateDir,home=os.homedir(),io=fs}={}) {
   const daemon=io.realpathSync(path.join(runtime,'node_modules','@jackwener','opencli','dist','src','daemon.js'));
   for(const candidate of [runtime,daemon])if(!candidate.startsWith(state+path.sep))throw Error('Runtime outside selected installation');
   const metadata=JSON.parse(io.readFileSync(path.join(runtime,'node_modules','@jackwener','opencli','package.json'),'utf8'));
-  if(metadata.version!=='2.0.3')throw Error('OpenCLI version not validated for this launcher');
+  if(metadata.version!=='2.1.0')throw Error('OpenCLI version not validated for this launcher');
   return {state,runtime,daemon,productVersion:receipt.version,opencliVersion:metadata.version};
 }
 

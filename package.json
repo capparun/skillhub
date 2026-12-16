@@ -11,7 +11,8 @@
     "test:unit": "tsx --test tests/*.test.ts",
     "migrate": "node scripts/migrate.mjs",
     "seed": "node scripts/seed.mjs",
-    "test:db": "tsx --test tests/db.integration.test.ts"
+    "test:db": "tsx --test tests/db.integration.test.ts",
+    "test:linkedin": "node scripts/test-linkedin-offline.mjs"
   },
   "dependencies": {
     "next": "16.3.2",

@@ -11,6 +11,6 @@ process.once('disconnect',async()=>{
 process.once('message',async message=>{
  clearTimeout(startup);
  if(message?.type!=='load'||typeof message.daemon!=='string')process.exit(2);
- try{await import(pathToFileURL(message.daemon).href);}
+ try{await import(pathToFileURL(message.daemon).href);if(process.connected)process.send({type:'loaded'});}
  catch(error){console.error(error.message);process.exitCode=2;if(process.connected)process.disconnect();}
 });

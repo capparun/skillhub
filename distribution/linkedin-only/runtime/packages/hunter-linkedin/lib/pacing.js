@@ -1,5 +1,6 @@
 // Human-like pacing: variable gaps instead of a fixed cadence.
 // Order stays deterministic (resume depends on it); only timing is randomized.
+export const DEFAULT_PACING = 'steady';
 export const PACING_PRESETS = {
   steady: {
     label: '稳健档',
@@ -7,7 +8,7 @@ export const PACING_PRESETS = {
     groupEvery: [6, 10],
     groupPauseMs: [20000, 30000],
     restEvery: [25, 30],
-    restPauseMs: [60000, 90000],
+    restPauseMs: [30000, 45000],
   },
   conservative: {
     label: '保守档',
@@ -37,8 +38,9 @@ const between = (range, random) => {
  * The gap is jittered, and every few profiles a longer pause is inserted so the
  * request stream does not form a fixed machine cadence.
  */
-export function createPacer({ preset = 'steady', random = Math.random, schedule } = {}) {
-  const config = PACING_PRESETS[preset] ?? PACING_PRESETS.steady;
+export function createPacer({ preset = DEFAULT_PACING, random = Math.random, schedule } = {}) {
+  if (!Object.hasOwn(PACING_PRESETS, preset)) throw Object.assign(new Error('invalid_pacing'), {code:'invalid_pacing'});
+  const config = PACING_PRESETS[preset];
   const groupEvery = schedule?.groupEvery ?? between(config.groupEvery, random);
   const restEvery = schedule?.restEvery ?? Math.max(groupEvery + 1, between(config.restEvery, random));
   return {

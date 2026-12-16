@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {updateSource} from './update-source.mjs';
-import {installationTransaction} from './install-transaction.mjs';
+import {installationTransaction,installJournal} from './install-transaction.mjs';
 import {preflightSkills,replaceSkillSet,archiveLegacySkillBackups,retainedPath,preflightSkillMoves} from './skill-install.mjs';
 import {findPackageRoot} from './package-root.mjs';
 // Hunter 客户包装机:插件运行时 + Skills 安装。
@@ -23,7 +23,7 @@ import { MINIMUM_NODE_VERSION, resolveInstallationTargets, supportsNodeVersion }
 const argv = process.argv.slice(2);
 
 if (argv.includes('--help') || argv.includes('-h')) {
-  process.stdout.write('Usage: node install.mjs [--preflight [--json] | --dry-run | --help] [--agent <name>] [--project-dir <path>] [--skills-dir <path> ...] [--state-dir <path>] [--product <slug>] [--version <version>] [--force]\n');
+  process.stdout.write('Usage: node install.mjs [--preflight [--json] | --dry-run | --recover-interrupted | --help] [--agent <name>] [--project-dir <path>] [--skills-dir <path> ...] [--state-dir <path>] [--product <slug>] [--version <version>] [--force]\n');
   process.exit(0);
 }
 
@@ -65,9 +65,10 @@ function isHunterOwnedSkill(source, destination) {
 
 // 把已有目录改名让位(rename 不触发删除守卫),返回旧路径供调用方尽力清理;
 // 目录不存在时返回 null。
-function rotateDirectory(dir) {
-  if (!fs.existsSync(dir)) return null;
+function rotateDirectory(dir,stage) {
+  if (!fs.existsSync(dir)) { journal.record(dir,null,stage);return null; }
   const rotated = `${dir}.old-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  journal.record(dir,rotated,stage);
   fs.renameSync(dir, rotated);
   return rotated;
 }
@@ -204,6 +205,24 @@ const plan = {
   recommendedNextAction: 'node doctor.mjs',
 };
 
+const persistentFiles=[
+    'install.mjs',
+    'skill-install.mjs',
+    'install-transaction.mjs',
+    'doctor.mjs',
+    'update.mjs',
+    'process-distribution.mjs',
+    'target-distribution.mjs',
+    'package-root.mjs',
+    'update-source.mjs',
+    'distribution.json',
+  ];
+if(argv.includes('--recover-interrupted')){
+  console.log(JSON.stringify(installJournal(plan,persistentFiles,true)));
+  process.exit(0);
+}
+if(fs.existsSync(path.join(targets.stateRoot,'installation-logs',product+'.pending.json')))
+  throw Error('installation_pending: inspect owner before --recover-interrupted');
 if (argv.includes('--dry-run')) {
   process.stdout.write(`${JSON.stringify(plan)}\n`);
   process.exit(0);
@@ -226,12 +245,14 @@ fs.mkdirSync(logDirectory,{recursive:true});
 const logFile=path.join(logDirectory,`install-${Date.now()}-${crypto.randomUUID()}.jsonl`);
 const installStarted=Date.now();let stageStarted=installStarted;let currentStage='preflight';
 const moveOptions={onEvent:event=>installEvent('operation',event)};
+const journal=installJournal(plan,persistentFiles);
+Object.assign(moveOptions,journal);
 const transaction=installationTransaction(moveOptions);
 function installEvent(status,extra={}){
  fs.appendFileSync(logFile,JSON.stringify({time:new Date().toISOString(),elapsed_ms:Date.now()-installStarted,stage_elapsed_ms:Date.now()-stageStarted,stage:currentStage,status,...extra})+'\n',{mode:0o600});
 }
 console.log(`安装日志：${logFile}`);
-process.on('uncaughtExceptionMonitor',error=>{try{installEvent('failed',{code:error.code??'installation_failed',message:error.message,rollback:transaction.rollback(),local_rollback:error.rollback??null,diagnostic:error.renameDiagnostic??null});}catch{}});
+process.on('uncaughtExceptionMonitor',error=>{if(error.rollback?.status==='failed')moveOptions.preserveJournal=true;try{installEvent('failed',{code:error.code??'installation_failed',message:error.message,rollback:transaction.rollback(),local_rollback:error.rollback??null,diagnostic:error.renameDiagnostic??null});}catch{}});
 process.on('exit',code=>{if(code!==0){try{installEvent('process-exit',{exit_code:code,rollback:transaction.rollback()});}catch{}}});
 function beginStage(name){installEvent('completed');currentStage=name;stageStarted=Date.now();installEvent('started');}
 installEvent('started');
@@ -245,25 +266,37 @@ console.log('安装阶段：Skill源文件与全部目标预检通过');
 let pluginRuntimeRoot = runtimeRoot;
 if (plugins.length > 0) {
   if (!fs.existsSync(runtimeRoot)) throw new Error('交付包缺少 runtime 目录');
-  beginStage('runtime-dependencies');
-  runInvocation(resolveNpmInvocation(), [fs.existsSync(path.join(runtimeRoot,'package-lock.json')) ? 'ci' : 'install', '--omit=dev', '--no-audit', '--no-fund', ...(isolatedRuntime ? ['--ignore-scripts'] : [])], { cwd: runtimeRoot });
-
-  if (product) {
-    // 在线安装/更新模式:插件必须注册到持久目录。注册到临时解压目录会被系统
-    // 清理(/tmp 定期清空),导致软链悬空;下次升级时 list 判"已装"、uninstall 又
-    // 报"未安装",整个更新中断回滚(2026-09-18 真机故障报告)。
-    pluginRuntimeRoot = path.join(targets.stateRoot, 'packages', product, 'runtime');
-    // 旧 runtime 含数千文件:直接 rmSync 会被宿主(WorkBuddy 等)注入的
-    // safe-delete shim 拦截(批量删除需人工确认,故障报告 8.2)。
-    // 改名不触发删除守卫;旧目录尽力清理,失败仅提示不阻断安装。
+  let dependencyRoot=runtimeRoot;
+  if(product){
+    pluginRuntimeRoot=path.join(targets.stateRoot,'packages',product,'runtime');
     beginStage('runtime-copy');
-    const stagedRuntime=pluginRuntimeRoot+'.staging-'+crypto.randomUUID();
-    fs.cpSync(runtimeRoot,stagedRuntime,{recursive:true,verbatimSymlinks:true});
+    const parent=path.dirname(pluginRuntimeRoot);
+    fs.mkdirSync(parent,{recursive:true});
+    for(const dir of fs.readdirSync(parent,{withFileTypes:true})){
+      if(dir.isDirectory() && /^runtime\.staging-[a-f0-9-]+$/.test(dir.name))
+        installEvent('staging-retained',{path:path.join(parent,dir.name),reason:'ownership_unconfirmed'});
+    }
+    const staged=pluginRuntimeRoot+'.staging-'+crypto.randomUUID();
+    installEvent('staging',{path:staged,pid:process.pid});
+    fs.cpSync(runtimeRoot,staged,{recursive:true,verbatimSymlinks:true,
+      filter:source=>path.basename(source)!=='node_modules'});
+    dependencyRoot=staged;
+  }
+  beginStage('runtime-dependencies');
+  runInvocation(resolveNpmInvocation(), [fs.existsSync(path.join(dependencyRoot,'package-lock.json')) ? 'ci' : 'install',
+    '--prefer-offline','--omit=dev','--no-audit','--no-fund',...(isolatedRuntime?['--ignore-scripts']:[])],{cwd:dependencyRoot});
+  if (product) {
+    beginStage('runtime-switch');
+    const stagedRuntime=dependencyRoot;
     relinkRuntimeWorkspaces(stagedRuntime,receipt.runtime?.packages??[]);
     if(!fs.existsSync(path.join(stagedRuntime,'opencli.mjs')))throw new Error('runtime_stage_invalid');
-    const staleRuntime=rotateDirectory(pluginRuntimeRoot);
+    const staleRuntime=rotateDirectory(pluginRuntimeRoot,stagedRuntime);
     try{fs.renameSync(stagedRuntime,pluginRuntimeRoot);}
-    catch(error){if(staleRuntime)fs.renameSync(staleRuntime,pluginRuntimeRoot);throw error;}
+    catch(error){
+      if(staleRuntime)try{fs.renameSync(staleRuntime,pluginRuntimeRoot);}
+      catch(restore){moveOptions.preserveJournal=true;throw restore;}
+      throw error;
+    }
     transaction.directory(pluginRuntimeRoot,staleRuntime);
     relinkRuntimeWorkspaces(pluginRuntimeRoot,receipt.runtime?.packages??[]);
     console.log(`插件运行时已持久化到 ${pluginRuntimeRoot}`);
@@ -370,27 +403,15 @@ if (product) {
   };
   const installDir = path.join(home, 'installations');
   fs.mkdirSync(installDir, { recursive: true });
-  transaction.file(path.join(installDir,`${product}.json`));
-  fs.writeFileSync(
-    path.join(installDir, `${product}.json`),
-    `${JSON.stringify(record, null, 2)}\n`,
-    { mode: 0o600 },
-  );
+  const receiptFile=path.join(installDir,product+'.json');
+  const nextReceipt=receiptFile+'.next-'+crypto.randomUUID();
+  fs.writeFileSync(nextReceipt,JSON.stringify(record,null,2)+'\n',{flag:'wx',mode:0o600});
+  transaction.file(receiptFile,nextReceipt);
+  fs.renameSync(nextReceipt,receiptFile);
 
   const packageHome = path.join(home, 'packages', product);
   fs.mkdirSync(packageHome, { recursive: true });
-  for (const file of [
-    'install.mjs',
-    'skill-install.mjs',
-    'install-transaction.mjs',
-    'doctor.mjs',
-    'update.mjs',
-    'process-distribution.mjs',
-    'target-distribution.mjs',
-    'package-root.mjs',
-    'update-source.mjs',
-    'distribution.json',
-  ]) {
+  for (const file of persistentFiles) {
     const source = path.join(distributionRoot, file);
     if (fs.existsSync(source)) {transaction.file(path.join(packageHome,file));fs.copyFileSync(source, path.join(packageHome, file));}
   }

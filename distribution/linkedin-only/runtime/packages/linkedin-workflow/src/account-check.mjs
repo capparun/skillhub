@@ -134,11 +134,27 @@ export async function accountCheck(input, transport, { attempts = 8, delay = 100
     subscription: { status: 'unknown' }, official_balance: { status: 'unknown' }, nominal_quota: unobservedNominalQuota(),
     next_action: 'resolve_account_access',
   };
-  let profiles;
-  try { profiles = await transport.profiles(); }
-  catch (error) { report.salesnav_access = unknown(FAILURE_REASONS.has(error.code) ? error.code : 'bridge_failure'); return report; }
-  const matches = profiles.profiles?.filter(p => p.contextId === input.profile && p.connected);
-  if (!matches || matches.length !== 1) { report.salesnav_access = unknown('profile_not_connected'); return report; }
+  let selectedProfileConnected = false;
+  try {
+    // A different extension can connect first. Wait locally within the existing
+    // attempt limit and charge every poll to the OpenCLI request budget.
+    const profileChecks = Math.max(1, Math.min(attempts, 8));
+    const started = performance.now();
+    for (let attempt = 0; attempt < profileChecks; attempt++) {
+      const profiles = await transport.profiles();
+      const matches = profiles.profiles?.filter(profile => profile.contextId === input.profile && profile.connected);
+      selectedProfileConnected = matches?.length === 1;
+      if (selectedProfileConnected) break;
+      const remaining = 12000 - (performance.now() - started);
+      if (attempt + 1 >= profileChecks || remaining <= 0) break;
+      await sleep(Math.min(remaining, attempt < 3 ? delay : delay * 2));
+      if (performance.now() - started >= 12000) break;
+    }
+  } catch (error) {
+    report.salesnav_access = unknown(FAILURE_REASONS.has(error.code) ? error.code : 'bridge_failure');
+    return report;
+  }
+  if (!selectedProfileConnected) { report.salesnav_access = unknown('profile_not_connected'); return report; }
   const pages = searchOnly ? { salesnav_access: PAGES.salesnav_access } : PAGES;
   if (searchOnly) {
     report.scope = 'search_identity_and_workspace';
@@ -149,12 +165,33 @@ export async function accountCheck(input, transport, { attempts = 8, delay = 100
     try {
       await transport.open(target, context);
       let observation;
+      let activation;
       for (let attempt = 0; attempt < attempts; attempt++) {
         const state = await transport.state(context);
         observation = inspectPage(state, kind);
-        if (observation.reason === 'page_not_ready' && observation.identity && normalize(observation.identity) === normalize(input.expected_identity) && transport.readPageVisibility) {
+        const expectedPage = new URL(target);
+        const matchesIdentity = observation.identity && normalize(observation.identity) === normalize(input.expected_identity);
+        const waitingForHeader = observation.reason === 'identity_unconfirmed' && report.identity_match === true;
+        const onSearchTarget = kind !== 'salesnav_access' && observation.page === expectedPage.origin + expectedPage.pathname;
+        if (onSearchTarget && ((observation.reason === 'page_not_ready' && matchesIdentity) || (waitingForHeader && !activation)) && transport.readPageVisibility) {
           const visibility = await transport.readPageVisibility(context);
-          if (visibility.url === state.url && visibility.visibility === 'hidden') observation = { ...observation, reason: 'window_not_visible' };
+          if (visibility.url === state.url && visibility.visibility === 'hidden') {
+            if (transport.activateSearchPage && !activation && attempt + 1 < attempts) {
+              const activated = await transport.activateSearchPage(context);
+              activation = {
+                same_page: activated?.url === state.url,
+                visible: typeof activated?.visible === 'boolean' ? activated.visible : null,
+                focused: typeof activated?.focused === 'boolean' ? activated.focused : null,
+                ready_state: ['loading', 'interactive', 'complete'].includes(activated?.ready_state) ? activated.ready_state : null,
+              };
+              continue;
+            }
+            if (activation?.same_page && attempt + 1 < attempts) {
+              await sleep(delay);
+              continue;
+            }
+            if (matchesIdentity) observation = { ...observation, reason: 'window_not_visible' };
+          }
         }
         // Stop immediately on another identity, redirects, login, or origin mismatch.
         if (observation.identity && normalize(observation.identity) !== normalize(input.expected_identity)) break;
@@ -165,7 +202,7 @@ export async function accountCheck(input, transport, { attempts = 8, delay = 100
         report.observed_identity = observation.identity;
         report.identity_match = normalize(observation.identity) === normalize(input.expected_identity);
       }
-      report.evidence.push({ capability: kind, page: observation.page ?? null, identity: observation.identity, marker: observation.reason, checked_at: new Date().toISOString() });
+      report.evidence.push({ capability: kind, page: observation.page ?? null, identity: observation.identity, marker: observation.reason, ...(activation ? { activation } : {}), checked_at: new Date().toISOString() });
       if (report.identity_match === false) {
         // Invalidate all earlier checks if the session identity changed mid-check.
         for (const name of Object.keys(PAGES)) report[name] = unknown('identity_mismatch');
@@ -271,7 +308,10 @@ export async function accountCheck(input, transport, { attempts = 8, delay = 100
   }
   if (batchIdentity && report.identity_match === true && report.account_binding.status === 'observed' && report.connection_binding.status === 'observed') batchIdentities.set(batchIdentity, { transport, report, checked_at: new Date().toISOString() });
   report.restricted_features = [...new Set(report.restricted_features)];
-  if (report.account_search_access.status === 'available' || report.lead_search_access.status === 'available') {
+  const searchAccess = [report.account_search_access, report.lead_search_access];
+  if (report.identity_match === true && searchAccess.some(access => access.reason === 'window_not_visible')) {
+    report.next_action = 'make_opencli_chrome_window_visible';
+  } else if (searchAccess.some(access => access.status === 'available')) {
     report.next_action = 'verify_search_adapter_before_business_use';
   }
   onFullCheck?.(report);

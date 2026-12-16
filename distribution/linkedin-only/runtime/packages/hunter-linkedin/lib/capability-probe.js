@@ -36,6 +36,7 @@ export function buildCapabilitySnapshot(observation = {}, expected = {}) {
       searchAvailable: Boolean(observation.searchAvailable),
       connectionsAvailable: navLinks.some(value => /\/mynetwork|my network|我的人脉/i.test(value)),
       inboxAvailable: navLinks.some(value => /\/messaging|messaging|消息/i.test(value)),
+      inboxObservation: navLinks.some(value => /\/messaging|messaging|消息/i.test(value)) ? 'visible' : 'not_observed',
       salesNavigatorAvailable: navLinks.some(value => /\/sales\b|sales navigator/i.test(value)),
       recruiterAvailable: navLinks.some(value => /\/talent\b|recruiter/i.test(value)),
     },
@@ -52,6 +53,7 @@ export function buildCapabilitySnapshot(observation = {}, expected = {}) {
     },
     warnings: [
       ...(!authenticated ? ['authentication_required'] : []),
+      ...(!navLinks.some(value => /\/messaging|messaging|消息/i.test(value)) ? ['inbox_navigation_not_observed'] : []),
       ...(observation.moreMenuAvailable && !observation.moreMenuObserved ? ['more_menu_not_observed'] : []),
     ],
     advisoryOnly: true,

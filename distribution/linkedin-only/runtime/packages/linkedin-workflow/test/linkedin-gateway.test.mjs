@@ -51,6 +51,20 @@ test('experience rows remain one person, preserve raw sections, reject wrong ide
  const n=normalize(r,{ok:true,data:rows});assert.equal(n.data.results.length,1);assert.equal(n.data.section_count,2);assert.deepEqual(n.data.results[0].experience,rows);
  assert.throws(()=>normalize(r,{ok:true,data:[{profile_url:'https://www.linkedin.com/in/other/'}]}),{code:'profile_identity_mismatch'});
 });
+test('experience and project rows cannot be promoted to complete section coverage',()=>{
+ const profile_url='https://www.linkedin.com/in/fixture/';
+ for(const [operation,rows,coverage] of [
+  ['person.experience',[{profile_url,title:'Teacher',coverage:'partial'}],'partial'],
+  ['person.experience',[{profile_url,title:'Teacher'}],'unknown'],
+  ['person.projects',[{profile_url,title:'Project'}],'unknown'],
+  ['person.projects',[],'unknown'],
+ ]) {
+  const n=normalize({provider:'linkedin',operation,account,input:{profile_url}},{ok:true,data:rows});
+  assert.equal(n.status,'partial');assert.equal(n.coverage.completeness,'partial');
+  assert.equal(n.data.section_coverage,coverage);
+  if(rows.length)assert.equal(n.data.results[0][operation.split('.')[1]+'_coverage'],coverage);
+ }
+});
 test('unavailable company pages are rejected even when upstream envelope reports success',()=>{
  const req={provider:'linkedin',operation:'company.read',account,input:{company:'example'}};
  for(const url of ['https://www.linkedin.com/company/unavailable/','https://www.linkedin.com/company/unavailable/about/'])assert.throws(()=>normalize(req,{ok:true,data:[{name:'0 notifications',url}]}),{code:'company_unavailable'});
@@ -100,5 +114,14 @@ test('education gateway compiles fixed diagnostic command and preserves missing 
  const plan=compile(req,{linkedinEntry:'/tmp/entry.mjs'});assert.ok(plan.args.includes('profile-education'));assert.ok(plan.args.includes('--diagnostics'));
  const partial=normalize(req,{ok:true,data:{items:[],status:'not_rendered',coverage:'incomplete'}});assert.equal(partial.status,'partial');assert.equal(partial.data.results[0].education_status,'not_rendered');
  const empty=normalize(req,{ok:true,data:{items:[],status:'empty_section',coverage:'explicit_empty'}});assert.equal(empty.status,'completed');assert.equal(empty.data.section_count,0);
+ const network=normalize(req,{ok:true,data:{items:[],status:'network_error',coverage:'incomplete'}});assert.equal(network.status,'partial');assert.equal(network.data.results[0].education_status,'network_error');assert.equal(network.data.interruption.code,'network_error');
  assert.throws(()=>normalize(req,{ok:true,data:{items:[{profile_url:'https://www.linkedin.com/in/wrong/'}],status:'ok'}}),{code:'profile_identity_mismatch'});
+});
+
+test('full experience observation selects a bounded ephemeral session',()=>{
+ const request={provider:'linkedin',operation:'person.experience',account,input:{
+  profile_url:'https://www.linkedin.com/in/fixture/',full_observation:true}};
+ const plan=compile(request,{linkedinEntry:'/tmp/entry.mjs'});
+ assert.deepEqual(plan.args.slice(-8),['--full-observation','true','-f','json','--site-session','ephemeral','--keep-tab','false']);
+ assert.throws(()=>compile({...request,input:{...request.input,full_observation:'true'}},{linkedinEntry:'/tmp/entry.mjs'}),/unsupported_parameter/);
 });

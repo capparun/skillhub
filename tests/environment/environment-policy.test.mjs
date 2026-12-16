@@ -9,3 +9,12 @@ test('profile inventory prepares bridge but local profile settings and help do n
  for(const name of ['rename','use'])assert.equal(requiresEnvironment({site:'profile',name}),false);
  assert.equal(requiresEnvironment({site:'profile',name:'list',args:['--help']}),false);
 });
+test('only interruption acknowledgement needs the bridge for idle session verification',()=>{
+ const needs=(...args)=>requiresEnvironment({site:'hunter-linkedin',name:'review-account',args});
+ const flag='--acknowledge-interrupted-url', url='https://www.linkedin.com/in/example/';
+ assert.equal(needs('--context','sample'),false);
+ assert.equal(needs('--resume-revision','revision'),false);
+ assert.equal(needs(flag,url,'--help'),false);
+ assert.equal(needs(flag,url),true);
+ assert.equal(needs(flag+'='+url),true);
+});

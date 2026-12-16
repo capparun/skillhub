@@ -56,7 +56,7 @@ export function validateConnectDialog(dialog = {}, expectedName) {
   const expected = normalizedText(expectedName);
   const dialogText = normalizedText(dialog.dialogText);
   const namedInInvitationCopy = dialogText.includes(`invitation to ${expected} by adding a note`);
-  if ((!actual || actual !== expected) && !namedInInvitationCopy) {
+  if (!expected || (actual ? actual !== expected : !namedInInvitationCopy)) {
     return { valid: false, reason: 'recipient_mismatch' };
   }
   return { valid: true, reason: 'ready' };

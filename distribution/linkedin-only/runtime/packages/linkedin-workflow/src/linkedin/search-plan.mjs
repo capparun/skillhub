@@ -83,7 +83,10 @@ export async function searchPlan(input, options = {}) {
         if (!key) { unkeyed++; continue; }
         if (!rows.has(key)) { rows.set(key,row); added++; if (isNamed(row)) addedNamed++; }
       }
-      groups.push({operation_id, keyword:query.keyword, status:receipt.status, replayed:receipt.replayed===true, returned:receipt.data?.results?.length??0, new_unique:added, new_named:addedNamed, error:receipt.error??null, resume:receipt.resume??null});
+      groups.push({operation_id, keyword:query.keyword, status:receipt.status, replayed:receipt.replayed===true, returned:receipt.data?.results?.length??0, new_unique:added, new_named:addedNamed, error:receipt.error??null, resume:receipt.resume??null,
+        filter_contract:receipt.data?.filter_contract??null,
+        filter_observations:receipt.data?.filter_observations??null,
+        observation_warnings:receipt.data?.observation_warnings??null});
       if (receipt.status==='blocked' || receipt.data?.interruption || /interrupt|timeout|rate_limit|challenge/.test(receipt.coverage?.stop_reason??'')) { stop='operation_interrupted'; break; }
       if (received.length > query.limit) { stop='result_contract_exceeded'; break; }
       if (addedNamed===0) { stop='zero_new_named'; break; }

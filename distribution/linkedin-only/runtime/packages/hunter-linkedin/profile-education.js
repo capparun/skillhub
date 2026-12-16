@@ -9,15 +9,18 @@ cli({
   domain: 'www.linkedin.com',
   access: 'read',
   browser: true,
+  defaultWindowMode: 'background',
+  navigateBefore: false, // readEducation opens the exact education URL and verifies its identity.
   strategy: Strategy.COOKIE,
   args: [
+    { name: 'wait-ms', type: 'int', default: 45000, help: 'Total page navigation and observation budget in ms (1–60000)' },
     { name: 'diagnostics', type: 'boolean', default: false, help: 'Return items, status and observation diagnostics' },
     { name: 'profile-url', type: 'string', required: true, help: 'LinkedIn /in/<handle>/ 主页 URL' },
   ],
   columns: ['rank', 'school', 'degree', 'date_range', 'start_date', 'end_date', 'description', 'raw_text', 'profile_url'],
   func: async (page, args) => {
     const profileUrl = String(args['profile-url'] ?? '');
-    const result = await readEducation(page, profileUrl);
+    const result = await readEducation(page, profileUrl, {maxWaitMs:args['wait-ms']??45000,stopOnHiddenStall:args.stopOnHiddenStall===true});
     const {items,diagnostics}=result;
     // When the anchor page yields nothing, keep a local diagnostic so an empty result
     // can be told apart from a parser miss without another page load.

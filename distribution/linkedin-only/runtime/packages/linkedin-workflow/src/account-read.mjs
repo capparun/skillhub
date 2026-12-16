@@ -24,8 +24,8 @@ export function accountDetail(raw, id) {
 export async function accountRead(input, transport, options = {}) {
   if (!input || Object.keys(input).some(key => !['profile', 'expected_identity', 'expected_profile_url', 'company'].includes(key)) || !input.expected_profile_url) fail('invalid_input');
   const id = normalizeCompany(input.company);
-  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, options);
-  if (check.identity_match !== true || check.account_search_access.status !== 'available' || check.account_binding.status !== 'observed') fail('account_unconfirmed');
+  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, { ...options, searchOnly: true });
+  if (check.identity_match !== true || check.salesnav_access.status !== 'available' || check.account_binding.status !== 'observed') fail('account_unconfirmed');
   const context = { profile: input.profile, session: `salesnav-account-read-${randomUUID()}` };
   const sleep = options.sleep ?? (ms => new Promise(r => setTimeout(r, ms)));
   await transport.open(`https://www.linkedin.com/sales/company/${id}`, context);
@@ -37,8 +37,11 @@ export async function accountRead(input, transport, options = {}) {
     const identity = observation.identity;
     if (identity && identity !== check.observed_identity) fail('identity_mismatch');
     if (identity) {
+      const target = new URL(page.url);
+      if (target.origin !== 'https://www.linkedin.com' || target.pathname !== `/sales/company/${id}`) fail('page_changed');
       const raw = await transport.readCompany(context);
       if (raw.blocking_dialog) fail('page_blocked');
+      if (raw.url !== `https://www.linkedin.com/sales/company/${id}`) fail('page_changed');
       if (raw.expandable && !expanded) {
         await transport.expandCompanyAbout(context); expanded = true;
       } else {

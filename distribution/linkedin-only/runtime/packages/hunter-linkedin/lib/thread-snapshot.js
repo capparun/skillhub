@@ -2,12 +2,27 @@ import { ArgumentError, CommandExecutionError, EmptyResultError } from '@jackwen
 
 export const normalizeWhitespace = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
+// Shared with browser inspection. Compare decoded IDs, while keeping the
+// original navigation URL and rejecting encoded path separators.
+export function identifyThreadRoute(value) {
+  let url;
+  try { url = new URL(value); } catch { return {kind: 'unavailable'}; }
+  if (url.origin !== 'https://www.linkedin.com') return {kind: 'other_origin'};
+  if (url.pathname === '/messaging/' || url.pathname === '/messaging') return {kind: 'inbox'};
+  const match = url.pathname.match(/^\/messaging\/thread\/([^/]+)\/?$/i);
+  if (!match) return {kind: 'other_linkedin_page'};
+  let id;
+  try { id = decodeURIComponent(match[1]); } catch { return {kind: 'invalid_thread'}; }
+  if (!id || /[\/\\]/.test(id)) return {kind: 'invalid_thread'};
+  return {kind: 'thread', id};
+}
+
 export function canonicalizeThreadUrl(value) {
   let url;
   try { url = new URL(normalizeWhitespace(value)); }
   catch { throw new ArgumentError('threadUrl must be an exact LinkedIn messaging thread URL'); }
   const match = url.pathname.match(/^\/messaging\/thread\/([^/]+)\/?$/i);
-  if (url.protocol !== 'https:' || url.hostname !== 'www.linkedin.com' || !match) {
+  if (identifyThreadRoute(url.href).kind !== 'thread' || !match) {
     throw new ArgumentError('threadUrl must be an exact https://www.linkedin.com/messaging/thread/<id>/ URL');
   }
   return `https://www.linkedin.com/messaging/thread/${match[1]}/`;
@@ -32,7 +47,16 @@ function profileKey(value) {
 export function buildThreadSnapshot(observation, expectedName, options = {}) {
   const recipient = normalizeWhitespace(observation?.headerName);
   const expectedProfile = profileKey(options.expectedProfileUrl);
-  const profileMatched = Boolean(expectedProfile && expectedProfile === profileKey(observation?.headerProfileUrl));
+  const observedProfile = profileKey(observation?.headerProfileUrl);
+  const entry = options.verifiedMessageEntry;
+  const observedId = observedProfile?.match(/^\/in\/(ACo[A-Za-z0-9_-]+)$/)?.[1];
+  const aliasMatched = Boolean(expectedProfile && observedId && entry?.status === 'entry_observed'
+    && entry.route === 'compose' && entry.recipient === observedId
+    && profileKey(entry.profileUrl) === expectedProfile
+    && normalizeWhitespace(entry.expectedName) === normalizeWhitespace(expectedName)
+    && recipient === normalizeWhitespace(expectedName));
+  const directMatched = Boolean(expectedProfile && expectedProfile === observedProfile);
+  const profileMatched = directMatched || aliasMatched;
   if (options.expectedProfileUrl && !profileMatched) throw new CommandExecutionError('LinkedIn thread-snapshot profile mismatch');
   if (!recipient || (recipient !== normalizeWhitespace(expectedName) && !profileMatched)) {
     throw new CommandExecutionError(`LinkedIn thread-snapshot recipient mismatch: expected ${expectedName}; visible ${recipient || 'unknown'}`);
@@ -50,5 +74,5 @@ export function buildThreadSnapshot(observation, expectedName, options = {}) {
   if (!messages.length) {
     throw new EmptyResultError('hunter-linkedin thread-snapshot', 'No rendered messages were found in the exact LinkedIn thread');
   }
-  return { recipient, identityEvidence: profileMatched ? 'exact_profile_url' : 'exact_name', historyCoverage: 'rendered_messages_only', profileUrl: normalizeWhitespace(observation?.headerProfileUrl) || null, messages };
+  return { recipient, identityEvidence: directMatched ? 'exact_profile_url' : aliasMatched ? 'profile_message_entry_recipient_id' : 'exact_name', historyCoverage: 'rendered_messages_only', profileUrl: normalizeWhitespace(observation?.headerProfileUrl) || null, messages };
 }

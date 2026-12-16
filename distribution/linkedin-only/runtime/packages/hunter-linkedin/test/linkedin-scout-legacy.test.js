@@ -92,3 +92,12 @@ for (const headline of ['Software Engineer @ Stripe | Ex-Amazon, Ex-BrowserStack
  assert.strictEqual(parsed.title,headline);
  assert.strictEqual(parsed.location,'Greater Indore Area');
 }
+
+for (const header of ['Example Person · 3 度 +','Example Person\n· 3 度 +']) {
+ const row=__test__.parseLinkedInNameCard(header+'\nTeacher\nLondon');
+ assert.deepStrictEqual([row.name,row.degree,row.title,row.location],['Example Person','3rd+','Teacher','London']);
+}
+for (const name of ['Test McDonald','Example AlQahtani','Jean·Pierre Smith','Li Li']) {
+ assert.equal(cardParse(name+' • 2 度\nProject Manager\nLondon').name,name);
+}
+assert.equal(cardParse('Example Person • 2 度\nProject Manager | PMO|\nLondon').title,'Project Manager | PMO|');

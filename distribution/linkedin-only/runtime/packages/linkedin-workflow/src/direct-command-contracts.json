@@ -57,6 +57,10 @@
       "command": "linkedin profile-experience",
       "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-experience.js",
       "input": {
+        "full-observation": {
+          "type": "boolean",
+          "default": false
+        },
         "profile-url": {
           "type": "string",
           "required": false,
@@ -638,7 +642,7 @@
     },
     {
       "command": "linkedin inbox",
-      "source": "@jackwener/opencli@2.0.3/clis/linkedin/inbox.js + hunter-linkedin/lib/inbox-request-wait.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/inbox.js + hunter-linkedin/lib/inbox-request-wait.js",
       "input": {
         "limit": {
           "type": "integer",
@@ -688,7 +692,7 @@
         "inbox_not_ready：同页观察预算耗尽，不代表零消息；不自动重跑"
       ],
       "verification": {
-        "source_review": "pinned_2.0.3_original_locator_and_parser_with_bounded_poll",
+        "source_review": "pinned_2.1.0_original_locator_and_parser_with_bounded_poll",
         "live": "Mac targeted regression: first locator missing, request observed after two 1-second waits, 3 rows returned; Windows unverified"
       }
     },

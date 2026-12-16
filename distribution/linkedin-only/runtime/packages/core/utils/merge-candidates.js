@@ -65,25 +65,25 @@ function mergeDuplicatePair(a, b) {
   return base;
 }
 
-/**
- * 判断两个候选人是否可能为同一人
- */
-function isSamePerson(a, b) {
-  const isGllue = c => c.channel === 'gllue' || c.sources?.includes('gllue');
-  if (isGllue(a) || isGllue(b)) {
-    // ATS 的不同记录不能用姓名等弱线索自动合并；跨渠道身份留给人工审核。
-    if (!isGllue(a) || !isGllue(b)) return false;
-    const identity = c => {
-      try {
-        const url = new URL(c.profileUrl || c.resumeUrl);
-        const id = url.searchParams.get('id');
-        return ['https:', 'http:'].includes(url.protocol) && url.pathname === '/crm/candidate/detail' && /^\d+$/.test(id || '')
-          ? `${url.origin}/crm/candidate/detail?id=${id}` : null;
-      } catch { return null; }
-    };
-    const key = identity(a);
-    return key !== null && key === identity(b);
+// 未知来源的记录只能按同一来源的明确记录链接合并，保留租户和查询参数。
+function recordIdentity(candidate) {
+  const sources = new Set([candidate.channel, ...(candidate.sources ?? [])].filter(Boolean));
+  if (!sources.size || (sources.size === 1 && sources.has('linkedin'))) return undefined;
+  if (sources.size !== 1) return null;
+  try {
+    const url = new URL(candidate.profileUrl || candidate.resumeUrl);
+    const ids = url.searchParams.getAll('id');
+    if (!['http:', 'https:'].includes(url.protocol) || ids.length !== 1 || !/^[0-9]+$/.test(ids[0])) return null;
+    return JSON.stringify([[...sources][0], url.href]);
+  } catch {
+    return null;
   }
+}
+
+function isSamePerson(a, b) {
+  const left = recordIdentity(a);
+  const right = recordIdentity(b);
+  if (left !== undefined || right !== undefined) return !!left && left === right;
   // 1. 有相同的 profileUrl / resumeUrl
   if (isNonEmpty(a.profileUrl) && isNonEmpty(b.profileUrl)) {
     const urlA = String(a.profileUrl).split('?')[0].replace(/\/$/, '');

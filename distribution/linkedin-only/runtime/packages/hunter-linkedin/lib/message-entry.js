@@ -27,5 +27,15 @@ export function inspectMessageEntry({profileUrl, expectedName}) {
   }
   if(!entries.length) return {status:'message_entry_not_found'};
   if(new Set(entries.map(e=>e.recipient)).size!==1) return {status:'ambiguous_message_entry'};
-  return {status:'entry_observed',...entries[0],profileUrl,expectedName};
+  // Relationship evidence must come from the verified profile's own top card,
+  // never from recommendations or arbitrary page text.
+  const topCard=header.closest('[id*="Topcard"]')?.querySelector('section') || header.closest('section');
+  const degrees=[...(topCard?.querySelectorAll('p,span') || [])]
+    .filter(e=>e.getClientRects().length)
+    .map(e=>norm(e.textContent))
+    .filter(value=>/^(·\s*)?(1st|2nd|3rd\+?|1\s*度|2\s*度|3\s*度\+?)$/i.test(value));
+  const firstDegree=degrees.some(value=>/^(·\s*)?(1st|1\s*度)$/i.test(value));
+  const otherDegree=degrees.some(value=>/^(·\s*)?(2nd|3rd\+?|2\s*度|3\s*度\+?)$/i.test(value));
+  return {status:'entry_observed',...entries[0],profileUrl,expectedName,
+    profileFirstDegree:firstDegree && !otherDegree};
 }

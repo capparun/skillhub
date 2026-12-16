@@ -70,7 +70,7 @@ export async function executeFirstMessageSafe(page, args) {
   for (let attempt = 0; attempt < 12; attempt++) {
     await sleep(500);
     state = await inspectCompose(page);
-    validation = validateFirstMessageCompose(state, request);
+    validation = validateFirstMessageCompose({ ...state, profileFirstDegree: entry.profileFirstDegree === true }, request);
     if (validation.valid || validation.reason === 'recipient_mismatch') break;
   }
   if (!validation.valid) throw new Error(`首次消息安全校验失败: ${validation.reason}`);

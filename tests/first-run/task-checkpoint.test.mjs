@@ -6,7 +6,22 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createTask,taskExecute,taskRecovery,taskContinue} from '../../distribution/linkedin-only/runtime/packages/linkedin-workflow/src/linkedin/task-store.mjs';
+import {normalize} from '../../distribution/linkedin-only/runtime/packages/linkedin-workflow/src/linkedin/gateway.mjs';
 const cursorModule=new URL('../../distribution/linkedin-only/runtime/packages/hunter-linkedin/lib/ordinary-search-cursor.js',import.meta.url).href;
+test('education network interruption is recorded for diagnosis, not treated as empty',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'education-network-recovery-'));
+ try {
+  const task={directory,task_id:'network'};
+  await createTask({...task,task:{task_id:'network',intent:'people_discovery',criteria:[],target:{count:1,meaning:'candidates'}}});
+  const request={provider:'linkedin',operation:'person.education',account:{profile:'fixture',expected_identity:'Test',expected_profile_url:'https://www.linkedin.com/in/test/'},input:{profile_url:'https://www.linkedin.com/in/example/'}};
+  const result=await taskExecute({...task,operation_id:'education',request},{linkedinEntry:'/tmp/fixture',execute:async()=>normalize(request,{ok:true,data:{status:'network_error',items:[],coverage:'incomplete'}})});
+  assert.equal(result.data.results[0].education_status,'network_error');
+  const recovery=await taskRecovery(task);
+  assert.equal(recovery.status,'diagnosis_required');
+  assert.equal(recovery.interruptions[0].interruption.code,'network_error');
+  assert.equal(recovery.dispatched,false);
+ } finally {await rm(directory,{recursive:true,force:true});}
+});
 test('checkpoint survives worker termination and remains diagnostic until revalidated',async()=>{
  const directory=await mkdtemp(join(tmpdir(),'task-checkpoint-'));
  try{

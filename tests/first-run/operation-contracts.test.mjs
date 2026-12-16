@@ -2,7 +2,7 @@ import {test} from 'node:test';import assert from 'node:assert/strict';import fs
 import {compile,operations} from '../../distribution/linkedin-only/runtime/packages/linkedin-workflow/src/linkedin/gateway.mjs';
 const contracts=JSON.parse(fs.readFileSync(new URL('../../distribution/linkedin-only/runtime/packages/linkedin-workflow/src/linkedin/operation-contracts.json',import.meta.url))).operations;
 const account={profile:'fixture',expected_identity:'Fixture',expected_profile_url:'https://www.linkedin.com/in/fixture/'};
-const values={keyword:'engineer',cursor:'/tmp/cursor.json',profile_url:'https://www.linkedin.com/in/candidate/',company:'example',limit:10,max_pages:1,location:'Singapore',connection:'2nd',currentCompany:'1',pastCompany:'2',school:'3',industry:'Software',language:'English',anonymousPolicy:'stop'};
+const values={full_observation:true,keyword:'engineer',cursor:'/tmp/cursor.json',profile_url:'https://www.linkedin.com/in/candidate/',company:'example',limit:10,max_pages:1,location:'Singapore',connection:'2nd',currentCompany:'1',pastCompany:'2',school:'3',industry:'Software',language:'English',anonymousPolicy:'stop'};
 test('contracts cover every ordinary gateway operation and compile declared inputs',()=>{
  assert.deepEqual(contracts.map(c=>c.operation).sort(),Object.keys(operations.linkedin).sort());
  for(const c of contracts){

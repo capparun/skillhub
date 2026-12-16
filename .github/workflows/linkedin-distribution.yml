@@ -10,6 +10,9 @@ on:
       - 'tests/environment/**'
       - 'scripts/lib/linkedin-acceptance-guard.mjs'
       - 'scripts/test-linkedin-offline.mjs'
+      - 'scripts/build-linkedin-release.py'
+      - 'scripts/sync-linkedin-skills.mjs'
+      - 'scripts/test-linkedin-release.py'
       - 'scripts/compare-linkedin-scripts.py'
       - 'scripts/test-compare-linkedin-scripts.py'
       - 'package.json'
@@ -25,6 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
+      - name: Check customer archive contents
+        run: python scripts/test-linkedin-release.py
       - name: Test script change inventory
         run: python scripts/test-compare-linkedin-scripts.py
       - name: Install old release and upgrade final archive

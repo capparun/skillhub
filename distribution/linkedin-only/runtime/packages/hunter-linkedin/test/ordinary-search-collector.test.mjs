@@ -86,9 +86,9 @@ test('combined live DOM observation extracts cards and Next without header noise
 });
 
 test('new LinkedIn workspace is the scroll target instead of the document body',async()=>{
- const vm=await import('node:vm');const {scrollOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
- const workspace={scrollTop:0,clientHeight:400,scrollHeight:1600};const body={scrollTop:0,clientHeight:900,scrollHeight:900};
- vm.runInNewContext('('+scrollOrdinarySearchDOM.toString()+')()',{document:{querySelector:()=>workspace,scrollingElement:body},getComputedStyle:()=>({overflowY:'auto'})});
+ const vm=await import('node:vm');const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const workspace={querySelector:()=>null,querySelectorAll:()=>[],scrollTop:0,clientHeight:400,scrollHeight:1600};const body={scrollTop:0,clientHeight:900,scrollHeight:900};
+ vm.runInNewContext('('+inspectOrdinarySearchDOM.toString()+')("scroll")',{location:new URL(url),document:{querySelector:()=>workspace,querySelectorAll:()=>[],scrollingElement:body},getComputedStyle:()=>({overflowY:'auto'})});
  assert.equal(workspace.scrollTop,500);assert.equal(body.scrollTop,0);
 });
 test('completed page is checkpointed before next navigation fails',async()=>{
@@ -376,4 +376,342 @@ test('search-marked lists merge across parents without collecting recommendation
  assert.equal(result.identity.cards,11);
  assert.deepEqual([...result.results].map(r=>r.profileId),['a','b','c']);
  assert.equal(result.unresolved_references.length,8);
+});
+
+test('bottom without pagination waits for a delayed Next before advancing',async()=>{
+ const f=fixture([[row(1)],[row(2)]]);
+ const read=f.config.read;
+ const result=await collectOrdinarySearch({...f.config, read:async()=>{
+  const frame=await read();
+  if(f.calls.read<=2)frame.pagination={nextExists:false,nextEnabled:false};
+  return frame;
+ }});
+ assert.equal(result.returned_count,2);
+ assert.equal(f.calls.navigate.length,1);
+});
+test('delayed pagination never advances after verification',async()=>{
+ const f=fixture([[row(1)],[row(2)]]);const read=f.config.read;
+ const result=await collectOrdinarySearch({...f.config,read:async()=>({...await read(),verification:f.calls.read>1,pagination:{nextExists:false}})});
+ assert.equal(result.stop_reason,'verification_required');
+ assert.equal(f.calls.navigate.length,0);
+});
+test('nested results use one container for reading and scrolling and accept localized Next',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const body={scrollTop:0,clientHeight:900,scrollHeight:900};
+ const list={parentElement:body,scrollTop:0,clientHeight:400,scrollHeight:1400};
+ const link={href:'https://www.linkedin.com/in/one/',textContent:'Test Person'};
+ const card={parentElement:list,textContent:link.textContent,querySelector:()=>link};
+ const root={querySelector:()=>null,querySelectorAll:s=>s==='li.reusable-search__result-container'?[card]:[]};
+ const next={getClientRects:()=>[{}],getBoundingClientRect:()=>({top:1000,bottom:1010}),getAttribute:k=>k==='aria-label'?'前往下一页':null};
+ const ctx={document:{querySelector:()=>root,querySelectorAll:s=>s.startsWith('button,')?[next]:[],scrollingElement:body},location:new URL(url),URL,innerHeight:900,getComputedStyle:()=>({overflowY:'auto'})};
+ const run=mode=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')('+JSON.stringify(mode)+')',ctx);
+ const frame=run('inspect');assert.equal(frame.scroll.total,1400);assert.equal(frame.pagination.nextEnabled,true);
+ run('scroll');assert.equal(list.scrollTop,500);assert.equal(body.scrollTop,0);
+});
+
+test('rendered search main wins over hidden duplicate and records geometry without names',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const body={scrollTop:0,clientHeight:750,scrollHeight:750};
+ function main(id,shown){
+  const link={href:'https://www.linkedin.com/in/'+id+'/',textContent:'Private Name'};
+  const card={textContent:'Private Name',innerText:'Private Name',getClientRects:()=>shown?[{}]:[],querySelector:()=>link};
+  const root={...body,tagName:'MAIN',parentElement:body,getClientRects:card.getClientRects,querySelector:()=>null,querySelectorAll:s=>s==='li.reusable-search__result-container'?[card]:[]};
+  card.parentElement=root;return root;
+ }
+ const hidden=main('old',false),live=main('new',true);
+ const document={visibilityState:'hidden',querySelector:()=>hidden,querySelectorAll:s=>s==='main'?[hidden,live]:[],scrollingElement:body};
+ const frame=runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:750,getComputedStyle:()=>({overflowY:'auto'})});
+ assert.equal(frame.results[0].profileId,'new');
+ assert.equal(frame.diagnostics.layout.rendered_cards,1);
+ assert.equal(frame.diagnostics.layout.mains,2);
+ assert.doesNotMatch(JSON.stringify(frame.diagnostics.layout),/Private Name/);
+});
+test('wait for hidden result shell before counting stale cards',async()=>{
+ const f=fixture([[row(1)],[row(2)]]);const read=f.config.read;
+ const result=await collectOrdinarySearch({...f.config,read:async()=>{
+  const frame=await read();
+  if(f.calls.read<=2)return {...frame,results:[row(99)],diagnostics:{layout:{cards:1,rendered_cards:0}}};
+  return frame;
+ }});
+ assert.deepEqual(result.results.map(x=>x.profileId),['1','2']);
+});
+test('hidden cards after scrolling cannot cause a false last page',async()=>{
+ const f=fixture([[row(1)],[row(2)]]);const read=f.config.read;let probes=0;
+ const r=await collectOrdinarySearch({...f.config,waitMs:500,inspectTab:async()=>{probes++;return 'active'},read:async()=>{
+  const frame=await read();
+  if(f.calls.read===1)return {...frame,scroll:{top:0,height:100,total:300}};
+  return {...frame,results:[row(99)],pagination:{nextExists:true,nextEnabled:false},diagnostics:{layout:{cards:1,rendered_cards:0}}};
+ }});
+ assert.equal(probes,1);assert.equal(r.stop_reason,'search_cards_not_rendered');
+ assert.equal(r.completeness,'partial');assert.deepEqual(r.results.map(x=>x.profileId),['1']);
+ assert.equal(r.timing.layout_by_page[1].tab_state,'active');
+});
+test('restriction takes priority over tab inspection',async()=>{
+ const f=fixture([[row(1)]],{blocked:true});let inspected=false;
+ await assert.rejects(collectOrdinarySearch({...f.config,inspectTab:async()=>{inspected=true}}),/search_restricted/);
+ assert.equal(inspected,false);
+});
+for(const delayed of [true,false])test('background second page '+(delayed?'renders after delay':'never renders'),async()=>{
+ const f=fixture([[row(1)],[row(2)]]),read=f.config.read;
+ const r=await collectOrdinarySearch({...f.config,waitMs:750,read:async()=>{
+  const frame=await read();
+  const hidden=f.calls.read>1&&(!delayed||f.calls.read<4);
+  return {...frame,results:hidden?[row(99)]:frame.results,diagnostics:{layout:{
+   visibility:'hidden',cards:1,rendered_cards:hidden?0:1
+  }}};
+ }});
+ assert.equal(f.calls.navigate.length,1);
+ assert.deepEqual(r.results.map(x=>x.profileId),delayed?['1','2']:['1']);
+ assert.equal(r.completeness,delayed?'complete':'partial');
+ assert.equal(r.stop_reason,delayed?'results_exhausted':'search_cards_not_rendered');
+ assert.equal(r.resume,null);
+});
+test('hidden main without cards cannot confirm empty or supply stale fallback links',async()=>{
+ for(const stale of [true,false]){
+  const f=fixture([[row(1)]]),read=f.config.read;
+  const result=await collectOrdinarySearch({...f.config,read:async()=>{
+   const frame=await read();
+   return f.calls.read===1?{...frame,results:stale?[row(99)]:[],noResults:!stale,
+    diagnostics:{layout:{hidden_main:true,cards:0,rendered_cards:0}}}:frame;
+  }});
+  assert.deepEqual(result.results.map(x=>x.profileId),['1']);
+ }
+});
+test('stable background paragraphs only yield partial data without navigation or cursor',async()=>{
+ const f=fixture([[row(1)],[row(2)]]),read=f.config.read;
+ const r=await collectOrdinarySearch({...f.config,waitMs:1250,read:async()=>({
+  ...await read(),results:[{...row(1),card_source:'background_dom',rawLines:['Person • 2nd','Engineer','London']}],
+  diagnostics:{layout:{hidden_main:true,cards:1,rendered_cards:0}}
+ })});
+ assert.equal(r.results.length,1);assert.equal(r.completeness,'partial');
+ assert.equal(r.stop_reason,'background_dom_only');assert.equal(r.resume,null);
+ assert.equal(f.calls.navigate.length,0);assert.equal(r.scroll_rounds,0);
+});
+test('an unstable hidden card cannot be salvaged',async()=>{
+ const f=fixture([[row(1)]]),read=f.config.read;
+ await assert.rejects(collectOrdinarySearch({...f.config,waitMs:1250,read:async()=>({
+  ...await read(),results:[{...row(1),card_source:'background_dom',rawLines:['Person • 2nd','Role '+f.calls.read,'London']}],
+  diagnostics:{layout:{hidden_main:true,cards:1,rendered_cards:0}}
+ })}),{code:'search_cards_not_rendered'});
+});
+test('hidden search diagnostics distinguish structural failures without logging card content',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const body={scrollTop:0,clientHeight:750,scrollHeight:750};
+ const link={href:'https://www.linkedin.com/in/private-id/'};
+ const nodes=['Private Name • 2nd','Private Role','London'].map((textContent,i)=>({textContent,closest:()=>null,querySelector:s=>i===0&&s.startsWith('a[')?link:null}));
+ const links=[link];
+ const card={textContent:'Private Name',innerText:'Private Name',getClientRects:()=>[],querySelector:()=>link,
+  getAttribute:()=> 'SearchResultssnippet_ACoXYZ',querySelectorAll:s=>s==='p'?nodes:s.startsWith('a[')?links:[]};
+ const root={...body,tagName:'MAIN',getClientRects:()=>[],querySelector:()=>null,querySelectorAll:s=>s==='li.reusable-search__result-container'?[card]:[]};
+ const document={visibilityState:'hidden',querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:[],scrollingElement:body};
+ const probe=()=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:750,getComputedStyle:()=>({display:'none'})}).diagnostics.layout.structure;
+ assert.equal(probe().outcomes.accepted,1);
+ const original=nodes[0];
+ nodes[0]={...original,querySelector:()=>null,closest:s=>s.startsWith('a[')?link:null};
+ assert.equal(probe().header_links.wrapper,1);
+ nodes[0].closest=()=>null;
+ assert.equal(probe().outcomes.header_link_missing,1);
+ const outer={href:link.href,contains:()=>true};
+ const group={contains:n=>nodes.slice(0,3).includes(n),querySelectorAll:()=>nodes.slice(0,3)};
+ nodes[0].parentElement=group;
+ nodes[0].closest=s=>s.startsWith('a[')?outer:null;
+ card.contains=n=>n===group;
+ links[0]=outer;
+ nodes.push({textContent:'2 mutual connections',contains:()=>false});
+ assert.equal(probe().header_links.whole_card,1);
+ nodes[0].textContent='测试姓名 • 2 度';
+ assert.equal(probe().outcomes.accepted,1);
+ nodes[0].textContent='测试姓名 • 2 度附加文字';
+ assert.equal(probe().outcomes.header_format,1);
+ nodes[0].textContent='Private Name • 2nd';
+ nodes[3].textContent='unrelated paragraph';
+ assert.equal(probe().outcomes.header_link_missing,1);
+ nodes[3].textContent='2 mutual connections';
+ links.push({href:'https://www.linkedin.com/in/unrelated/'});
+ assert.equal(probe().outcomes.header_link_missing,1);
+ links.pop();links[0]=link;nodes.pop();
+ nodes[0]=original;
+ const second={href:'https://www.linkedin.com/in/other/'};
+ links.push(second);
+ assert.equal(probe().outcomes.profile_link_mismatch,1);
+ nodes.push({textContent:'Another Person and 2 mutual connections',contains:el=>el===second});
+ assert.equal(probe().outcomes.accepted,1);
+ nodes.push({textContent:'Current: Project Manager',contains:()=>false});
+ assert.equal(probe().by_shape['5:accepted'],1);
+ nodes[4].textContent='Past: Analyst';
+ assert.equal(probe().by_shape['5:accepted'],1);
+ nodes[4].textContent='Unknown private field';
+ assert.equal(probe().by_shape['5:paragraph_count'],1);
+ const block={contains:n=>nodes.slice(0,3).includes(n),querySelectorAll:()=>nodes.slice(0,3)};
+ nodes[0].parentElement=block;
+ card.contains=n=>n===block;
+ assert.equal(probe().by_shape['5:accepted'],1);
+ assert.equal(probe().tail_shapes['separate:mutual:text'],1);
+ assert.doesNotMatch(JSON.stringify(probe()),/private|other\/|London/i);
+ nodes[4].textContent='Current: Other';
+ nodes[4].querySelector=()=>second;
+ assert.equal(probe().by_shape['5:paragraph_count'],1);
+ nodes.pop();
+ nodes[3].textContent='Unrelated person';
+ assert.equal(probe().outcomes.paragraph_count,1);
+ delete nodes[0].parentElement;
+ nodes.pop();links.pop();
+ nodes[0].querySelectorAll=()=>[{textContent:''}];
+ assert.equal(probe().outcomes.accepted,1);
+ nodes[0].querySelectorAll=()=>[{textContent:'conflicting text'}];
+ assert.equal(probe().outcomes.mixed_content,1);
+ delete nodes[0].querySelectorAll;
+ nodes[0].textContent='Private Name';
+ assert.equal(probe().outcomes.header_format,1);
+ nodes.push(nodes[1]);
+ const report=probe();
+ assert.equal(report.outcomes.paragraph_count,1);
+ assert.equal(report.paragraph_counts[4],1);
+ assert.doesNotMatch(JSON.stringify(report),/private|London|ACoXYZ/i);
+});
+test('mixed hidden page keeps stable cards, accounts for rejects and never follows a hidden next button',async()=>{
+ const f=fixture([[row(1)],[row(2)]]),read=f.config.read;
+ const r=await collectOrdinarySearch({...f.config,waitMs:1250,read:async()=>({
+  ...await read(),results:[row(8),{...row(1),card_source:'background_dom',rawLines:['Person • 2nd','Engineer','London']},row(9)],
+  identity:{identified:3,cards:3},diagnostics:{layout:{hidden_main:true,cards:3,rendered_cards:0,hidden_next:1}}
+ })});
+ assert.deepEqual(r.results.map(x=>x.profileId),['1']);
+ assert.equal(r.page_observations[0].unresolved_cards,2);
+ assert.equal(r.page_observations[0].cards_inspected,3);
+ assert.equal(r.page_observations[0].next_exists,null);
+ assert.equal(r.completeness,'partial');assert.equal(r.stop_reason,'background_dom_only');
+ assert.equal(r.resume,null);assert.equal(f.calls.navigate.length,0);assert.equal(r.scroll_rounds,0);
+});
+function backgroundFixture(pages){
+ const f=fixture(pages),read=f.config.read;
+ f.config.read=async()=>{
+  const frame=await read();
+  return {...frame,results:frame.results.map(r=>({...r,card_source:'background_dom',rawLines:[r.rawName,'Role','London']})),
+    diagnostics:{layout:{ready:'complete',hidden_main:true,cards:frame.results.length,rendered_cards:0,
+      numbered_next:frame.pagination.nextEnabled,structure:{gate:'accepted'}}}};
+ };
+ return f;
+}
+test('verified hidden pager advances once, preserves partial coverage and exits early at limit',async()=>{
+ const f=backgroundFixture([[row(1)],[row(2)]]);
+ const r=await collectOrdinarySearch({...f.config,limit:2,maxPages:2});
+ assert.equal(f.calls.navigate.length,1);
+ assert.deepEqual(r.results.map(x=>x.profileId),['1','2']);
+ assert.equal(r.completeness,'partial');
+ assert.equal(r.timing.total_ms,4000);
+ assert.equal(r.scroll_rounds,0);
+});
+test('background repeated IDs stop without another navigation',async()=>{
+ const f=backgroundFixture([[row(1)],[row(1)],[row(3)]]);
+ const r=await collectOrdinarySearch(f.config);
+ assert.equal(f.calls.navigate.length,1);
+ assert.equal(r.stop_reason,'no_new_people');
+ assert.equal(r.results.length,1);
+});
+test('background page budget stops before navigation',async()=>{
+ const f=backgroundFixture([[row(1)],[row(2)]]);
+ const r=await collectOrdinarySearch({...f.config,maxPages:1});
+ assert.equal(f.calls.navigate.length,0);assert.equal(r.stop_reason,'page_limit');
+});
+test('incomplete first batch waits for late rows despite stable initial fields',async()=>{
+ const f=backgroundFixture([[row(1)]]),read=f.config.read;
+ const r=await collectOrdinarySearch({...f.config,limit:2,read:async()=>{
+  const frame=await read();
+  if(f.config.clock()>=3500){
+   frame.results.push({...frame.results[0],...row(2)});
+   frame.diagnostics.layout.cards=2;
+  }
+  return frame;
+ }});
+ assert.equal(r.results.length,2);assert.equal(r.timing.total_ms,5500);
+});
+test('shared reference cannot overwrite a different named profile',async()=>{
+ const f=fixture([[{...row(1),profile_reference:'same'}],[{...row(2),profile_reference:'same'}]]);
+ const r=await collectOrdinarySearch(f.config);
+ assert.equal(r.stop_reason,'profile_reference_conflict');
+ assert.equal(r.completeness,'partial');
+ assert.deepEqual(r.results.map(x=>x.profileId),['1']);
+ assert.equal(r.resume,null);
+});
+
+test('background numeric pager needs one selected page and an enabled unambiguous successor',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const button=(textContent,attrs={})=>({textContent,getAttribute:key=>attrs[key]??null,closest:()=>null,getClientRects:()=>[]});
+ const current=button('第 1 页',{'aria-pressed':'true'});
+ const successor=button('2',{'aria-label':'转到第 2 页'});
+ const buttons=[current,successor,button('3')];
+ const root={tagName:'MAIN',getClientRects:()=>[],contains:()=>true,querySelector:()=>null,querySelectorAll:()=>[]};
+ const nav={contains:n=>buttons.includes(n),closest:selector=>selector.startsWith('nav')?nav:null,matches:()=>true,parentElement:root,querySelector:()=>null,querySelectorAll:()=>buttons};
+ for(const control of buttons)control.parentElement=nav;
+ const document={querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:s.startsWith('button,')?buttons:[],scrollingElement:{}};
+ const layout=()=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:750,getComputedStyle:()=>({display:'none'})}).diagnostics.layout;
+ const probe=()=>layout().numbered_next;
+ assert.equal(layout().ordinal_summary.adjacent_in_pager,1);
+ assert.equal(layout().ordinal_summary.marked_current,1);
+ assert.equal(probe(),true);
+ successor.disabled=true;assert.equal(probe(),false);successor.disabled=false;
+ buttons.push(button('2'));assert.equal(probe(),false);buttons.pop();
+ successor.textContent='4';assert.equal(probe(),false);successor.textContent='2';
+ nav.matches=()=>false;assert.equal(probe(),false);nav.matches=()=>true;
+ current.getAttribute=()=>null;current.disabled=true;assert.equal(probe(),false);
+ assert.equal(layout().ordinal_summary.disabled_current,1);
+ assert.equal(layout().ordinal_summary.marked_current,0);
+ assert.equal(layout().ordinal_summary.adjacent_groups,1);
+});
+
+test('background tab with rendered results accepts a verified numeric pager only',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const visible=()=>[{}];
+ const root={tagName:'MAIN',getClientRects:visible,contains:()=>true,querySelector:()=>null,querySelectorAll:()=>[],scrollHeight:100,clientHeight:100};
+ const nav={parentElement:root,closest:()=>nav,matches:()=>true,contains:n=>buttons.includes(n),querySelector:()=>null,querySelectorAll:()=>buttons};
+ const buttons=['1','2','3'].map((textContent,i)=>({textContent,parentElement:nav,getClientRects:visible,
+  closest:s=>s.startsWith('nav')?nav:null,getAttribute:key=>key==='aria-pressed'&&i===0?'true':null}));
+ const document={visibilityState:'hidden',querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:s.startsWith('button,')?buttons:[],scrollingElement:{}};
+ const read=()=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:750,getComputedStyle:()=>({display:'block'})});
+ assert.equal(read().pagination.nextEnabled,true);
+ assert.equal(read().diagnostics.layout.ordinal_summary.groups[0].ordered,true);
+ buttons[1].getClientRects=()=>[];assert.equal(read().pagination.nextEnabled,false);
+ buttons[1].getClientRects=visible;buttons[0].getAttribute=()=>null;
+ assert.equal(read().pagination.nextEnabled,false);
+});
+
+test('non-nav page strip with aria-current=true requires sequential labeled controls',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ for(const hidden of [true,false]){
+  const getClientRects=()=>hidden?[]:[{}];
+  const root={tagName:'MAIN',getClientRects,contains:()=>true,querySelector:()=>null,querySelectorAll:()=>[],scrollHeight:100,clientHeight:100};
+  const group={parentElement:root,closest:()=>null,matches:()=>false,contains:n=>buttons.includes(n),querySelector:()=>null,querySelectorAll:()=>buttons};
+  const buttons=Array.from({length:10},(_,i)=>({textContent:String(i+1),parentElement:group,getClientRects,
+   closest:()=>null,label:'第 '+(i+1)+' 页',active:i===0,
+   getAttribute(key){return key==='aria-label'?this.label:key==='aria-current'&&this.active?'true':null;}}));
+  const controls=[...buttons];
+  const document={visibilityState:'hidden',querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:s.startsWith('button,')?controls:[],scrollingElement:{}};
+  const read=(n=1)=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(pageURL(url,n)),URL,innerHeight:750,getComputedStyle:()=>({display:hidden?'none':'block'})});
+  const canAdvance=n=>read(n).diagnostics.layout.numbered_next;
+  assert.equal(canAdvance(1),true);assert.equal(read().pagination.selectedPage,1);
+  assert.equal(read().pagination.nextEnabled,!hidden);
+  if(hidden){
+   const arrow={textContent:'Next',getClientRects,closest:()=>null,getAttribute:()=>null,parentElement:root};
+   controls.push(arrow);
+   assert.equal(read().diagnostics.layout.verified_page_strips,1);
+   assert.equal(canAdvance(1),true,'separate Next does not veto verified page 2');
+   arrow.disabled=true;assert.equal(canAdvance(1),false);arrow.disabled=false;
+   buttons[1].disabled=true;assert.equal(canAdvance(1),false);buttons[1].disabled=false;
+   controls.push({...arrow});assert.equal(canAdvance(1),false);
+   controls.splice(buttons.length);
+  }
+  assert.equal(canAdvance(2),false);
+  buttons[1].active=true;assert.equal(canAdvance(1),false);
+  buttons[0].active=false;assert.equal(canAdvance(2),true);
+  buttons[2].disabled=true;assert.equal(canAdvance(2),false);buttons[2].disabled=false;
+  buttons[2].label='Page 9';assert.equal(canAdvance(2),false);buttons[2].label='Page 3';
+  buttons[4].label='Rating';assert.equal(canAdvance(2),false);buttons[4].label='Page 5';
+  buttons[1].closest=s=>s.includes('carousel')?group:null;assert.equal(canAdvance(2),false);
+ }
 });

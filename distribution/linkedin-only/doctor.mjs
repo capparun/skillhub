@@ -106,7 +106,7 @@ for (const { name } of receipt.requirements?.plugins ?? []) {
       continue;
     }
     if (packageJson.dependencies?.['@hunter/core']) {
-      // 仅对明确依赖 core 的插件检查；独立 Gllue 已内置评分模块。
+      // 仅对明确依赖 core 的插件检查。
       const coreResult = spawn(
         { command: process.execPath, prefixArgs: [] },
         ['--input-type=module', '--eval', "import('@hunter/core').then(() => process.exit(0), () => process.exit(1))"],

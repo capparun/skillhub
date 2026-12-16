@@ -1,6 +1,6 @@
 import {captureCardEvidence,replaySearchCards} from './lib/search-card-evidence.js';
 import {validateOrdinaryFilters,ordinaryFilterContract} from './lib/ordinary-filter-contract.js';
-import { collectOrdinarySearch, inspectOrdinarySearchDOM, scrollOrdinarySearchDOM } from './lib/ordinary-search-collector.js';
+import { collectOrdinarySearch, inspectOrdinarySearchDOM } from './lib/ordinary-search-collector.js';
 import {requestFingerprint,sessionBinding,readSearchCursor,writeSearchCursor,publishSearchCheckpoint} from './lib/ordinary-search-cursor.js';
 import { cli, Strategy } from '@jackwener/opencli/registry';
 import fs from 'fs';
@@ -398,35 +398,29 @@ function cleanTitleNoise(title) {
 // 有渲染行结构时按行解析：第 1 行是姓名+度数，随后是职位行与地点行。
 // 早先按关键词回退吞并（LOCATION_URN_MAP + 向前扩展）会把紧邻城市的职位并入地点。
 function parseCardLines(headerLine, bodyLines) {
-  const cleaned = cleanLinkedInCardText(headerLine);
-  let name = '';
-  const dotIdx = cleaned.indexOf('•');
-  if (dotIdx > 0) name = cleaned.substring(0, dotIdx).trim();
-  if (name) {
-    const halfLen = Math.floor(name.length / 2);
-    const firstHalf = name.substring(0, halfLen).trim();
-    const secondHalf = name.substring(halfLen).trim();
-    if (firstHalf && secondHalf.includes(firstHalf) || firstHalf.includes(secondHalf)) {
-      name = firstHalf.length >= secondHalf.length ? firstHalf : secondHalf;
-    }
-  }
-  let degree = '';
-  const degreeMatch = cleaned.match(/(\d+)\s*(?:度|st|nd|rd)\+?/i);
-  if (degreeMatch) {
-    const num = degreeMatch[1];
-    degree = cleaned.includes('度') ? `${num}度` : `${num}${['st','nd','rd'][Math.min(parseInt(num)-1,2)] || 'th'}`;
-    if (cleaned.includes(`${num}rd+`) || cleaned.includes(`${num}度+`)) degree += '+';
-  }
+  // Preserve casing and internal punctuation on structured lines.
+  const header=headerLine.trim();
+  const suffix=header.match(/(?:\s*[•·]\s*|\s+)((?:1st|2nd|3rd|[123]\s*度)\s*\+?)$/i);
+  const name=suffix ? header.slice(0,suffix.index).trim() : header.split(/\s*•\s*/)[0];
+  const degree=suffix?.[1] || '';
   const rest = bodyLines.map(line => line.replace(/^Current:\s*/i, '').trim()).filter(Boolean);
   // Rendered order is headline then location. Never promote the headline merely
   // because it contains a comma (e.g. "Ex-Amazon, Ex-BrowserStack").
   const locationLine = rest[1] ?? '';
   const headlineLine = rest.find(line => line !== locationLine) ?? '';
-  return { name, title: cleanTitleNoise(headlineLine), degree: normalizeDegree(degree), location: locationLine };
+  return { name, title: headlineLine, degree: normalizeDegree(degree), location: locationLine };
 }
 
 // 解析LinkedIn姓名卡片文本（适配2024+新DOM结构，支持中英文界面）
-function parseLinkedInNameCard(nameText) {
+function parseLinkedInNameCard(nameText, source) {
+  if(source==='background_dom'){
+    const fields=String(nameText).split('\n');
+    if(fields.length===3){
+      const [header,title,location]=fields;
+      const match=header.match(/^(.+?)(?:\s*[•·]\s*|\s+)(1st|2nd|3rd|[123]\s*度)\s*(\+?)$/i);
+      return {name:match?match[1].trim():header,title,location,degree:match?normalizeDegree(match[2]+match[3]):''};
+    }
+  }
   if (!nameText) return { name: '', title: '', degree: '', location: '' };
 
   const cardLines = String(nameText).split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -442,7 +436,7 @@ function parseLinkedInNameCard(nameText) {
 
   // 提取名字（• 之前的部分）
   let name = '';
-  const dotIdx = cleaned.indexOf('•');
+  const dotIdx = cleaned.search(/[•·]/);
   if (dotIdx > 0) {
     name = cleaned.substring(0, dotIdx).trim();
   }
@@ -922,7 +916,7 @@ cli({
   validateArgs: validateOrdinaryFilters,
   navigateBefore: false, // This adapter owns its search navigation; avoid an extra home visit.
   access: 'write',
-  description: 'LinkedIn 增强人才搜索：补充 opencli people-search 不支持的 faceted filters（地点/人脉/公司/学校/行业/语言）。只输出统一 schema 的 JSON，不评估、不打标签、不生成报告。',
+  description: 'LinkedIn 人才搜索：支持人脉、公司、学校等条件；普通账号的地点、行业、语言采用关键词增强，并非精确筛选。以回执 filter_contract 和页面选中证据为准。',
   domain: 'www.linkedin.com',
   strategy: Strategy.COOKIE,
   browser: true,
@@ -1117,8 +1111,14 @@ cli({
       searchUrl:baseUrl,limit,maxPages:kwargs.maxPages,previous,anonymousPolicy,
       onCheckpoint:progress=>{pageCheckpoint=writeSearchCursor({directory:path.join(CONFIG_DIR,'search-cursors'),binding,requestKey,progress:{...progress,base_url:baseUrl,ui_resolved:uiResolved}});publishSearchCheckpoint(process.env.HUNTER_SEARCH_CHECKPOINT_DIR,pageCheckpoint,progress);},
       read:()=>page.evaluate(inspectOrdinarySearchDOM),
+      inspectTab:async()=>{
+        const id=page.getActivePage?.();
+        if(!id||!page.tabs)return 'unknown';
+        const owned=(await page.tabs()).find(tab=>tab.page===id);
+        return typeof owned?.active==='boolean'?(owned.active?'active':'inactive'):'unknown';
+      },
       navigate:url=>page.goto(url,{waitUntil:'domcontentloaded',timeout:60000}),
-      scroll:()=>page.evaluate(scrollOrdinarySearchDOM),
+      scroll:()=>page.evaluate(inspectOrdinarySearchDOM,'scroll'),
       // Turn pages like a person: 2–6 s jittered gap instead of back-to-back navigation.
       pageGapMs:[2000,6000],
     });
@@ -1129,7 +1129,7 @@ cli({
       try{cursor=writeSearchCursor({directory:path.join(CONFIG_DIR,'search-cursors'),binding,requestKey,progress:{...collection.resume,base_url:baseUrl,ui_resolved:uiResolved}});}
       catch{collection.interruption={code:'checkpoint_write_failed'};collection.stop_reason='checkpoint_write_failed';}
     }
-    let allResults=collection.results.map(r=>{const parsed=parseLinkedInNameCard(r.rawLines?.length?r.rawLines.join('\n'):r.rawName);const evidence=kwargs.evidence===true?captureCardEvidence(r):undefined;delete r.rawLines;return {...r,card_evidence:evidence,name:r.identity_status==='unresolved'?'':parsed.name,title:parsed.title,location:parsed.location,connectionDegree:parsed.degree,headline:parsed.title};});
+    let allResults=collection.results.map(r=>{const parsed=parseLinkedInNameCard(r.rawLines?.length?r.rawLines.join('\n'):r.rawName,r.card_source);const evidence=kwargs.evidence===true?captureCardEvidence(r):undefined;delete r.rawLines;return {...r,card_evidence:evidence,name:r.identity_status==='unresolved'?'':parsed.name,title:parsed.title,location:parsed.location,connectionDegree:parsed.degree,headline:parsed.title};});
     const beforeClientFilter=allResults.length;
     if(unknownLocations.length>0)allResults=allResults.filter(r=>!r.location||unknownLocations.some(loc=>r.location.includes(loc)));
 
@@ -1180,6 +1180,7 @@ cli({
       timing:collection.timing,
       list_coverage:{unique_collected:beforeClientFilter,new_unique_collected:collection.new_count,client_filtered_out:beforeClientFilter-allResults.length},
       candidates: allResults.map((c, i) => ({
+        ...(c.card_source?{card_source:c.card_source}:{}),
         ...(c.card_evidence?{card_evidence:c.card_evidence}:{}),
         rank: i + 1,
         profileId: c.profileId,

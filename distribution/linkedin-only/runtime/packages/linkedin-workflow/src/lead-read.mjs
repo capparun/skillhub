@@ -24,8 +24,8 @@ export async function leadRead(input, transport, options = {}) {
   if (!input || Object.keys(input).some(key => !['profile', 'expected_identity', 'expected_profile_url', 'lead', 'include_about'].includes(key)) || !input.expected_profile_url) fail('invalid_input');
   if (input.include_about !== undefined && typeof input.include_about !== 'boolean') fail('invalid_input');
   const token = normalizeLead(input.lead);
-  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, options);
-  if (check.identity_match !== true || check.lead_search_access.status !== 'available' || check.account_binding.status !== 'observed') fail('account_unconfirmed');
+  const check = await accountCheck({ profile: input.profile, expected_identity: input.expected_identity, expected_profile_url: input.expected_profile_url }, transport, { ...options, searchOnly: true });
+  if (check.identity_match !== true || check.salesnav_access.status !== 'available' || check.account_binding.status !== 'observed') fail('account_unconfirmed');
   const context = { profile: input.profile, session: `salesnav-lead-read-${randomUUID()}` };
   const sleep = options.sleep ?? (ms => new Promise(r => setTimeout(r, ms)));
   await transport.open(`https://www.linkedin.com/sales/lead/${token}`, context);
@@ -37,8 +37,11 @@ export async function leadRead(input, transport, options = {}) {
     const identity = observation.identity;
     if (identity && identity !== check.observed_identity) fail('identity_mismatch');
     if (identity) {
+      const target = new URL(page.url);
+      if (target.origin !== 'https://www.linkedin.com' || target.pathname !== `/sales/lead/${token}`) fail('page_changed');
       const raw = await transport.readLead(context);
       if (raw.blocking_dialog) fail('page_blocked');
+      if (raw.url !== `https://www.linkedin.com/sales/lead/${token}`) fail('page_changed');
       if (input.include_about !== false && raw.expandable && !expanded) { await transport.expandLeadAbout(context); expanded = true; }
       else {
         const result = leadDetail(raw, token, {includeAbout:input.include_about !== false});

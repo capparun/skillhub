@@ -5,9 +5,15 @@ description: 猎策 LinkedIn 渠道入口。用户点名 LinkedIn、Sales Naviga
 
 # LinkedIn 统一入口
 
+列表初筛不打开主页。获准采集履历后默认后台执行，主页、经历详情、教育详情各访问一次。经历保留已加载条目，教育在同页等稳定。未核全标 partial，未观察到不能判空。默认跳过 Skills。仅在用户明确允许前台完整采集或另行确认后传 `--window foreground`，不得自动切前台或补读。
+批量读取时，教育详情未渲染或解析不全，保留 partial 并继续下一人，结束时汇总 education_incomplete。education_text_source 为 homepage_summary 时只引用主页摘要，不当作详情核验。遇验证、限制或执行结果未知立即停止。超时先看 stderr 的 adapter_session_diagnostic 或检查点 session_diagnostic。必要时只读运行 `node scripts/opencli.mjs --profile <已绑定ID> browser session list --surface adapter`。空会话不能证明命令成功、失败或可解锁。
+
+
 Windows 固定入口自动复用已有桥接；缺服务时在当前命令内启动普通子进程，命令结束清理自己启动的桥接。无需 MCP、计划任务或外部窗口。多组任务的子命令复用本任务桥接。账号仍须实时核对；宿主拒绝立即停止，不换工具或调整安全策略。
 
 实际在 LinkedIn 搜人或搜公司前，准备全部完成后，在当前对话单独展示[搜索执行确认表](references/search-brief.md)，用户确认该表后才可搜索。JBF 的确认仅用于岗位画像。专项直达、验证实测与接手已有任务同样适用。
+
+普通 LinkedIn 寻访先用搜索列表初筛。学历为硬条件时，在搜索确认表列出拟核验人数、教育详情访问和预算。仅对进入核验范围的人调用 `hunter-linkedin profile-education`（已有任务可用 `person.education`）；已取得的同人教育详情回执可复用。学历结论依据详情条目及同页原文。普通主页 `profile-read.education` 仅作可见摘要。未读详情记“未评估”，超时或未渲染记“待核实”，仅明确空态可记“页面未列教育经历”。
 
 ## 按用户目标选择入口
 
@@ -15,7 +21,7 @@ Windows 固定入口自动复用已有桥接；缺服务时在当前命令内启
 
 | 用户意图（示例） | 入口与第一步 |
 |---|---|
-| 看看 LinkedIn 装好了没 | [安装验证](../cskh-linkedin-verify/SKILL.md)。自动运行两项本地检查后报告。 |
+| 看看 LinkedIn 装好了没、测试本人资料读取 | [安装验证](../cskh-linkedin-verify/SKILL.md)。默认检查命令与桥接。明确要求本人只读实测时走 smoke.mjs --live。 |
 | 帮我理清这个岗位该找什么人 | [岗位画像](../cskh-align/SKILL.md)。整理已知条件，只补关键缺口。 |
 | 按这个岗位在 LinkedIn 给我找一批人 | [完整寻访](../cskh-sourcing/SKILL.md)。复用画像，按 LinkedIn 渠道交接。搜索前列出关键词、筛选、人数范围和预计时长，等确认。 |
 | 搜一下这个人 | 使用本入口普通人员查询。有主页直接按链接读取，有姓名按姓名查询；对象不明时只询问对象。平台操作沿用账号和预算确认要求。 |
@@ -148,11 +154,15 @@ task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-as
 
 单查询、候选人数目标的任务，使用 `node scripts/opencli.mjs hunter-linkedin task-continue --input continue.json`。输入仅包含 directory、task_id、operation_id；同一次请求重试沿用 operation_id。程序选择最新进度并沿用原预算，不手动搬运游标。多查询返回 multiple_queries_require_selection；中断返回 diagnosis_required；预算耗尽停止。此能力不等于页级崩溃恢复，不能用新操作 ID 绕过中断。task-resume 仍用于补读详情。
 
+### 经历硬条件核验
+
+当经历用于资格判定，或用户明确要求尽可能读全单人的经历时，按[经历与教育读取契约](references/section-read-contract.md)使用经历详情固定入口。批量结果的 `experience_coverage=partial` 只能作为初筛证据；是否补读按已确认的样本与预算执行。
+
 ### 批量详情读取
 
 普通 LinkedIn 的 200 人详情审阅默认采用人工站内查看、Agent 离线整理，执行前按 references/search-brief.md 校准前 10 人。批量自动读取须有覆盖该用途的平台授权接口；当前浏览器命令本身不能证明已获授权。
 
-已获对应授权的适用环境，使用明确的 --profile <桥接 contextId>。一次读取多人主页用 `node scripts/opencli.mjs hunter-linkedin profile-read-batch --input batch.json`；稳态节奏下每次传 3–5 人，目标 ≥10 人时用同一 `output` 目录连续续读，不要把所有 URL 塞进一次命令。输入 `profile_urls[]`，可选 `output`（结果目录）、`wait_seconds`（页面就绪硬上限，默认 8；就绪即返回）、`limit`。每人按锚点页读取：主页取 name/headline/location/about，经历走内置 `linkedin profile-experience`（`/details/experience/`），教育走 `hunter-linkedin profile-education`（`/details/education/`）。不要再自行滚动主页拼字段；单人教育经历用 `profile-education --profile-url`。单个浏览器会话内顺序导航，每人读完立即追加一行正文到 `profiles.jsonl`、再写一条 `checkpoint.jsonl` 状态，结束时汇总生成 `profiles.json`；进程被杀或风控中断时已读正文不会丢。中断后用同一输出目录重跑即可跳过已读人员，并合并 `profiles.jsonl` 与已有 `profiles.json`（按 profile_url 去重），不要更换目录或重复读取失败项。失败项记入检查点，`AUTH_REQUIRED`/验证类错误会立即停止整批，不重试。节奏默认 `--pacing steady`（5–15 秒间隔，每 6–10 人停顿 20–30 秒，每 25–30 人休息 60–90 秒；批次休息替代当次普通间隔，不叠加。这是任务等待配置，不是平台安全阈值）；刚经历风控或账号受限时用 `conservative`（45–90 秒），不要用固定短间隔连发。每条命令有内部时间预算 `--budget`（默认 240 秒），到点前会主动停下并返回 `stopped=time_budget`，剩余人员留在检查点里；看到该停止原因就用同一 `--output` 目录再跑一次续读，不要换目录、不要重复已读人员，也不要靠加大 `--timeout`（默认 300 秒）硬扛——节奏等待计入同一预算，硬扛只会让命令层先超时、后台仍在跑。搜索翻页间隔为 2–6 秒随机，不要改成连发。
+已获对应授权的适用环境，使用明确的 --profile <桥接 contextId>。一次读取多人主页用 `node scripts/opencli.mjs hunter-linkedin profile-read-batch --input batch.json`；稳态节奏下每次传 3–5 人，目标 ≥10 人时用同一 `output` 目录连续续读，不要把所有 URL 塞进一次命令。输入 `profile_urls[]`，可选 `output`（结果目录）、`wait_seconds`（页面就绪硬上限，默认 8；就绪即返回）、`limit`。每人按锚点页读取：主页取 name/headline/location/about，经历走内置 `linkedin profile-experience`（`/details/experience/`），教育走 `hunter-linkedin profile-education`（`/details/education/`）。不要再自行滚动主页拼字段；单人教育经历用 `profile-education --profile-url`。单个浏览器会话内顺序导航，每人读完立即追加一行正文到 `profiles.jsonl`、再写一条 `checkpoint.jsonl` 状态，结束时汇总生成 `profiles.json`；进程被杀或风控中断时已读正文不会丢。中断后用同一输出目录重跑即可跳过已读人员，并合并 `profiles.jsonl` 与已有 `profiles.json`（按 profile_url 去重），不要更换目录或重复读取失败项。失败项记入检查点，`AUTH_REQUIRED`/验证类错误会立即停止整批，不重试。节奏默认 `--pacing steady`（5–15 秒间隔，每 6–10 人停顿 20–30 秒，每 25–30 人休息 30–45 秒；批次休息替代当次普通间隔，不叠加。这是任务等待配置，不是平台安全阈值）；正常任务沿用默认档，不因历史限制自动切档。仅在用户明确要求保守档时传 `--pacing conservative`。沿用账号账本，已安排的剩余等待由入口执行，不另加等待。账号暂停、验证、限制或执行结果未知时立即停止，不换档重试。每条命令的 `--budget`（默认 240 秒）在开始下一人前检查，正在读取的人完成后才停止，实际耗时可能超出预算；停止原因和超时状态见进度事件 `batch_completed` 或输出目录的 `summary.json`，剩余人员留在检查点里；看到该停止原因就用同一 `--output` 目录再跑一次续读，不要换目录、不要重复已读人员，也不要靠加大 `--timeout`（默认 300 秒）硬扛——节奏等待计入同一预算，硬扛只会让命令层先超时、后台仍在跑。搜索翻页间隔为 2–6 秒随机，不要改成连发。
 
 ### 匿名结果与分页策略
 
@@ -193,6 +203,14 @@ task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-as
 ## 经历与教育为空或读取超时
 
 先读 [栏目读取状态契约](references/section-read-contract.md)。新编排使用 `--diagnostics true`；区分明确为空与未读到，不把后者判成候选人无经历或学历。旧数组调用仍兼容成功条目，未知空读返回明确错误。
+
+## 现职判断
+
+以工作经历详情明确标注在职的记录为第一依据。批量结果优先读取 `current_employment`，single 使用 primary，multiple 并列展示 roles，unresolved 标注待核实。旧结果沿用相同规则。Headline 原样保留，冲突时说明差异，不覆盖详情。列表初筛仅作线索，不把已结束的职位或缺少结束日期的记录直接认作现职。
+
+## 批量资料交接
+
+`profile-read-batch` 交接本次目录的 `summary.json`（`handoff_version: 1`）及同目录去重后的 `profiles.json`（命令直接返回本轮行）。旧回执缺版本时按原字段读取，不补造状态。以 `outcomes` 对照请求 URL、采集状态及 `incomplete_sections`，勿将 `rows_log` 追加日志当最终名单。保留来源和证据，未知版本先核对兼容性。接收方负责字段映射和写入授权，采集不自动触发外部操作。
 
 ## 教育读取与交接
 

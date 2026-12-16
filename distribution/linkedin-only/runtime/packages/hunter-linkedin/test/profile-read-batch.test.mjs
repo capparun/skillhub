@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {runProfileBatch, readProfileFromPage} from '../profile-read-batch.js';
+import {runProfileBatch, readProfileFromPage, withDetailPage, trackPageVisits, createDetailPagePool} from '../profile-read-batch.js';
 import {anchorSectionUrl, experienceText, normalizeEducationRows} from '../lib/anchor-sections.js';
 import {PACING_PRESETS, createPacer} from '../lib/pacing.js';
 
@@ -39,11 +39,18 @@ test('reads several profiles sequentially through one page session and writes a 
  assert.equal(rows[1].name,'Person b');
  assert.equal(rows[1].education,'School b | MA');
  assert.equal(rows[1].education_items[0].school,'School b');
- assert.equal(summary.read_ok,3);
+ // This fixture deliberately has no experience adapter.
+ assert.equal(summary.read_ok,0);
+ assert.deepEqual(rows[0].incomplete_sections,['experience']);
  assert.equal(summary.results_total,3);
  const lines=readFileSync(join(dir,'checkpoint.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
- assert.deepEqual(lines.map(l=>l.status),['ok','ok','ok']);
- assert.equal(existsSync(join(dir,'summary.json')),true);
+ assert.deepEqual(lines.map(l=>l.status),['partial','partial','partial']);
+ const saved=JSON.parse(readFileSync(join(dir,'summary.json'),'utf8'));
+ assert.equal(saved.handoff_version,1);
+ assert.equal(saved.collection_status,'partial');
+ assert.equal(saved.outcomes.length,3);
+ assert.deepEqual(saved.outcomes[0].incomplete_sections,['experience']);
+ assert.equal(saved.rows_log,join(dir,'profiles.jsonl'));
  assert.equal(page.calls.scroll.length,0);
 });
 test('the installed profile-read command is used when provided',async t=>{
@@ -106,6 +113,16 @@ test('experience is read through the bundled profile-experience command',async()
  assert.equal(result.experience,'Teacher @ Springfield School (2015 – 2020)');
  assert.equal(result.experience_items[0].company,'Springfield School');
 });
+test('default pacing uses one wait per boundary and explicit conservative remains available',()=>{
+ const pacer=createPacer({random:()=>0});
+ assert.equal(pacer.preset,'steady');
+ assert.deepEqual(pacer.delayBefore(1),{ms:5000,kind:'gap'});
+ assert.deepEqual(pacer.delayBefore(6),{ms:20000,kind:'group_pause'});
+ assert.deepEqual(pacer.delayBefore(150),{ms:30000,kind:'rest'});
+ assert.equal(createPacer({random:()=>0.999999}).delayBefore(30).ms,45000);
+ assert.equal(createPacer({preset:'conservative',random:()=>0}).delayBefore(1).ms,45000);
+ assert.throws(()=>createPacer({preset:'typo'}),{code:'invalid_pacing'});
+});
 test('pacing inserts jittered gaps, group pauses and rests',()=>{
  const steady=PACING_PRESETS.steady;
  const pacer=createPacer({preset:'steady',random:()=>0.5});
@@ -166,12 +183,35 @@ test('the time budget stops before a pause that would overrun the command timeou
  let clock=0;
  const pacer={delayBefore:index=>index===0?{ms:0,kind:'none'}:{ms:40000,kind:'gap'}};
  const readProfile=async target=>{clock+=35000;return readRow(target);};
- const {rows,summary}=await runProfileBatch({urls:['a','b','c','d'].map(url),outputDir:dir,readProfile,pacer,sleep:async ms=>{clock+=ms;},budgetMs:150000,now:()=>clock});
+ const events=[];
+ const {rows,summary}=await runProfileBatch({urls:['a','b','c','d'].map(url),outputDir:dir,readProfile,pacer,sleep:async ms=>{clock+=ms;},budgetMs:150000,now:()=>clock,onProgress:event=>events.push(event)});
  assert.deepEqual(rows.map(r=>r.name),['Person a','Person b']);
  assert.equal(summary.stopped,'time_budget');
  assert.equal(summary.remaining_after_run,2);
+ assert.equal(summary.budget_scope,'between_profiles');
+ assert.equal(summary.elapsed_ms,110000);
+ assert.equal(summary.pacing_wait_ms,40000);
+ assert.equal(summary.pacing_preset,'custom');
+ assert.equal(summary.budget_exceeded,false);
+ assert.deepEqual(events.filter(event=>event.event==='profile_pacing_wait').map(event=>event.elapsed_ms),[40000]);
+ assert.equal(events.at(-1).event,'batch_completed');
+ assert.equal(events.at(-1).stopped,'time_budget');
  const lines=readFileSync(join(dir,'checkpoint.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
  assert.deepEqual(lines.map(l=>l.status),['ok','ok']);
+});
+test('a delayed pacing timer cannot start a new profile after the budget',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-late-wake-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let clock=0;
+ const calls=[];
+ const pacer={delayBefore:index=>index===0?{ms:0,kind:'none'}:{ms:100,kind:'gap'}};
+ const result=await runProfileBatch({urls:['a','b'].map(url),outputDir:dir,pacer,budgetMs:1000,now:()=>clock,
+  sleep:async()=>{clock=1200;},readProfile:async target=>{calls.push(target);return readRow(target);},onProgress:()=>{}});
+ assert.deepEqual(calls,[url('a')]);
+ assert.equal(result.summary.stopped,'time_budget');
+ assert.equal(result.summary.remaining_after_run,1);
+ assert.equal(result.summary.budget_exceeded,true);
+ assert.equal(result.summary.outcomes[1].status,'not_processed');
 });
 test('education anchors and rows are normalized without scrolling',()=>{
  assert.equal(anchorSectionUrl(url('a'),'education'),'https://www.linkedin.com/in/a/details/education/');
@@ -201,7 +241,12 @@ test('alias and canonical requests produce one person and both resume without re
  const alias=url('ACoFixture');
  const canonical=url('fixture');
  const readProfile=async requested=>({...row('fixture'),...(requested===alias?{requested_profile_url:alias,profile_reference:'ACoFixture',identity_resolution:{requested_url:alias,observed_reference:'ACoFixture',name:'Person fixture',url:canonical,status:'resolved'}}:{})});
- const first=await runProfileBatch({urls:[alias,canonical],outputDir:dir,readProfile});
+ const calls=[];
+ const first=await runProfileBatch({urls:[alias,canonical],outputDir:dir,readProfile:async u=>{calls.push(u);return readProfile(u);}});
+ assert.deepEqual(calls,[alias]);
+ assert.equal(first.summary.resumed_from_checkpoint,0);
+ assert.deepEqual(first.summary.reused_verified_urls,[canonical]);
+ assert.deepEqual(new Set(first.profiles[0].requested_profile_urls),new Set([alias,canonical]));
  assert.equal(first.summary.selected_results_total,2);
  assert.equal(first.summary.results_total,1);
  assert.equal(first.profiles.length,1);
@@ -236,9 +281,417 @@ test('identity-only profile stays accounted for without counting a content read'
 
 test('batch delegates education to the registered command and retains partial status',async()=>{
  let calls=0;
- const result=await readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async(page,args)=>{calls++;assert.equal(args.diagnostics,true);return {items:[],status:'not_rendered',coverage:'incomplete',source_url:url('a')+'details/education/',diagnostics:{heading_found:false}};}}:undefined});
- assert.equal(calls,1);assert.equal(result.education,'');assert.equal(result.education_status,'not_rendered');assert.deepEqual(result.education_items,[]);
+ const result=await readProfileFromPage(fakePage(),url('a'),0,{educationWaitMs:12000,getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async(page,args)=>{calls++;assert.equal(args.diagnostics,true);assert.equal(args['wait-ms'],12000);return {items:[],status:'not_rendered',coverage:'incomplete',source_url:url('a')+'details/education/',diagnostics:{heading_found:false}};}}:undefined});
+ assert.equal(calls,1);assert.equal(result.education,'Education text');assert.equal(result.education_text_source,'homepage_summary');
+ assert.equal(result.education_text_url,url('a'));assert.equal(result.collection_status,'partial');
+ assert.equal(result.education_status,'not_rendered');assert.deepEqual(result.education_items,[]);
+});
+test('education network error stops batch without opening the next profile',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-network-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const page=fakePage();
+ const readProfile=target=>readProfileFromPage(page,target,0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async()=>({items:[],status:'network_error',coverage:'incomplete'})}:undefined});
+ const result=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile,onProgress:()=>{}});
+ assert.equal(result.summary.stopped,'network_error');
+ assert.deepEqual(page.calls.goto,[url('a')]);
+ assert.deepEqual(result.summary.failed_profiles,[url('a')]);
+ assert.deepEqual(result.summary.unprocessed_profiles,[url('b')]);
 });
 test('education timeout is not swallowed or replaced by homepage text',async()=>{
  await assert.rejects(readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async()=>{throw Object.assign(new Error('timed out'),{code:'page_operation_timeout'});}}:undefined}),{code:'page_operation_timeout'});
+});
+
+test('normalization preserves partial experience and education coverage and handles old records', async () => {
+ const {normalizeRow}=await import('../profile-read-batch.js');
+ const profile={name:'Example',profile_url:url('a'),experience_items:[{title:'Teacher'}],experience_status:'partial',experience_coverage:'partial',education_status:'not_rendered',education_coverage:'incomplete',education_diagnostics:{observations:2}};
+ const current=normalizeRow(profile,url('a'));
+ assert.equal(current.experience_status,'partial');
+ assert.equal(current.experience_coverage,'partial');
+ assert.equal(current.education_status,'not_rendered');
+ assert.equal(current.education_coverage,'incomplete');
+ assert.equal(current.education_diagnostics.observations,2);
+ const old=normalizeRow({name:'Old',profile_url:url('a')},url('a'));
+ assert.equal(old.experience_coverage,'unknown');
+ assert.equal(old.education_status,'not_observed');
+});
+
+test('reports budget overrun when the last profile completes',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-last-budget-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let clock=0;
+ const result=await runProfileBatch({urls:[url('a')],outputDir:dir,budgetMs:1000,now:()=>clock,readProfile:async target=>{clock=2000;return readRow(target);},onProgress:()=>{}});
+ assert.equal(result.summary.stopped,null);
+ assert.equal(result.summary.remaining_after_run,0);
+ assert.equal(result.summary.budget_exceeded,true);
+ assert.equal(result.rows.length,1);
+});
+
+test('batch rejects malformed experience output rather than recording an empty section',async()=>{
+ await assert.rejects(readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='linkedin/profile-experience'?{func:async()=>({status:'ok'})}:undefined}),{code:'invalid_section_payload'});
+});
+
+test('a page timeout stops the batch before the next profile',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-timeout-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const calls=[];
+ const result=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile:async target=>{calls.push(target);throw Object.assign(new Error('timed out'),{code:'page_operation_timeout'});},onProgress:()=>{}});
+ assert.deepEqual(calls,[url('a')]);
+ assert.equal(result.summary.stopped,'page_operation_timeout');
+ assert.deepEqual(result.summary.unprocessed_profiles,[url('b')]);
+});
+
+test('resume counts successful and failed checkpoints separately',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-resume-mixed-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ writeFileSync(join(dir,'profiles.jsonl'),JSON.stringify(row('a'))+'\n');
+ writeFileSync(join(dir,'checkpoint.jsonl'),[
+  JSON.stringify({profile_url:url('a'),status:'ok'}),
+  JSON.stringify({profile_url:url('b'),status:'failed',error:'page_operation_timeout'}),
+ ].join('\n')+'\n');
+ const result=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile:assert.fail,onProgress:()=>{}});
+ assert.equal(result.summary.resumed_from_checkpoint,1);
+ assert.equal(result.summary.skipped_failed_from_checkpoint,1);
+ assert.deepEqual(result.summary.failed_profiles,[url('b')]);
+});
+
+test('wrapped unknown browser outcome stops before another profile',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-wrapped-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const calls=[];
+ const result=await runProfileBatch({urls:[url('a'),url('b')],outputDir:dir,readProfile:async target=>{
+  calls.push(target);
+  throw new Error('wrapped',{cause:Object.assign(new Error('unknown'),{code:'command_result_unknown'})});
+ },onProgress:()=>{}});
+ assert.deepEqual(calls,[url('a')]);
+ assert.equal(result.summary.stopped,'command_result_unknown');
+ assert.deepEqual(result.summary.unprocessed_profiles,[url('b')]);
+});
+
+test('uncertain timeout retains the in-flight marker and blocks silent resume',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-flight-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const options={urls:[url('a'),url('b')],outputDir:join(dir,'output'),accountProfile:'test-profile',stateRoot:join(dir,'state'),readProfile:async()=>{throw Object.assign(new Error('timeout'),{code:'page_operation_timeout'});},onProgress:()=>{}};
+ const first=await runProfileBatch(options);
+ assert.equal(first.summary.account_activity.in_flight,url('a'));
+ await assert.rejects(runProfileBatch(options),/review_interrupted_inspect_before_resume/);
+});
+
+test('ambiguous identity text survives batch persistence and resume without becoming a field',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-batch-identity-unknown-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const ambiguous={...row('a'),headline:'',location:'',identity_unclassified:'Singapore'};
+ const first=await runProfileBatch({urls:[url('a')],outputDir:dir,readProfile:async()=>ambiguous,onProgress:()=>{}});
+ assert.equal(first.profiles[0].identity_unclassified,'Singapore');
+ const saved=JSON.parse(readFileSync(join(dir,'profiles.json'),'utf8'))[0];
+ assert.equal(saved.headline,'');assert.equal(saved.location,'');assert.equal(saved.identity_unclassified,'Singapore');
+ const resumed=await runProfileBatch({urls:[url('a')],outputDir:dir,readProfile:assert.fail,onProgress:()=>{}});
+ assert.equal(resumed.profiles[0].identity_unclassified,'Singapore');
+ assert.equal(resumed.profiles[0].headline,'');assert.equal(resumed.profiles[0].location,'');
+});
+
+for (const stage of ['basics','experience','education']) {
+ test('batch retains '+stage+' timeout timing and stops before next profile',async t=>{
+  const outputDir=mkdtempSync(join(tmpdir(),'profile-stage-'));
+  t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+  const page=fakePage();
+  const timeout=async()=>{throw Object.freeze(Object.assign(Error('goto'),{code:'page_operation_timeout'}));};
+  if(stage==='basics')page.goto=timeout;
+  const events=[];
+  const readProfile=target=>readProfileFromPage(page,target,0,{
+    getCommand:name=>({func:name.endsWith('-'+stage)?timeout:async()=>({items:[]})}),
+  });
+  const {summary}=await runProfileBatch({urls:[url('a'),url('b')],outputDir,readProfile,onProgress:e=>events.push(e)});
+  const row=JSON.parse(readFileSync(join(outputDir,'checkpoint.jsonl'),'utf8'));
+  assert.equal(summary.stopped,'page_operation_timeout');
+  assert.equal(summary.outcomes[1].status,'not_processed');
+  assert.equal(row.failed_stage,stage);
+  assert.equal(summary.outcomes[0].failed_stage,stage);
+  assert.equal(events.find(e=>e.event==='profile_completed').failed_stage,stage);
+  assert.equal(Object.keys(row.collection_timing_ms).at(-1),stage);
+  assert.ok(row.collection_timing_ms[stage]>=0);
+ });
+}
+
+test('batch registration does not navigate to the site root before validating the work', async()=>{
+ const {getRegistry}=await import('@jackwener/opencli/registry');
+ const cmd=getRegistry().get('hunter-linkedin/profile-read-batch');
+ assert.equal(cmd.siteSession,'ephemeral');
+ assert.equal(cmd.defaultWindowMode,'background');
+ assert.equal(cmd.browser,true);
+ assert.equal(cmd.navigateBefore,false);
+});
+
+test('batch preserves experience milestones and last scroll state without full frames',async()=>{
+ const sample={busy:false,at_bottom:true};
+ const budgetExtension={observed_ms:23653,budget_ms:32000,reason:'visible_pagination_in_progress'};
+ const result=await readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='linkedin/profile-experience'?{func:async()=>({
+  status:'partial',coverage:'partial',items:[],diagnostics:{
+   navigation_timings:{goto_completed_ms:120},body_excerpt:'private',
+   scroll:{reason:'bottom_stable',samples:[{busy:true},sample],budget_extensions:[{...budgetExtension,excerpt:'private'}],evidence_frames:['private']},
+  },
+ })}:undefined});
+ const {normalizeRow}=await import('../profile-read-batch.js');
+ const d=normalizeRow(result,url('a')).experience_diagnostics;
+ assert.equal(d.navigation_timings.goto_completed_ms,120);
+ assert.deepEqual(d.scroll.last_sample,sample);
+ assert.equal(d.scroll.reason,'bottom_stable');
+ assert.deepEqual(d.scroll.budget_extensions,[budgetExtension]);
+ assert.ok(!JSON.stringify(d).includes('private'));
+});
+
+test('hidden detail uses one separate lease, releases only that lease on failure',async()=>{
+ const calls=[];
+ const owner={contextId:'test',evaluate:async()=> 'hidden',closeWindow:()=>assert.fail()};
+ const owned={closeWindow:async()=>calls.push('closed')};
+ await assert.rejects(withDetailPage(owner,async page=>{
+   assert.equal(page,owned); calls.push('dispatch'); throw Error('stop');
+ },async()=>owned),/stop/);
+ assert.deepEqual(calls,['dispatch','closed']);
+});
+test('visible page reused without selecting a tab',async()=>{
+ const owner={contextId:'test',evaluate:async()=> 'visible'};
+ const d=await withDetailPage(owner,async p=>{assert.equal(p,owner);return {diagnostics:{}}},()=>assert.fail());
+ assert.equal(d.diagnostics.session_mode,'reuse');
+});
+test('partial rows persist, resume without redispatch and do not count as successes',async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'missing-detail-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const events=[];
+ const options={outputDir,urls:['a','b','c','d'].map(url),onProgress:e=>events.push(e),readProfile:async u=>{
+  const id=u.split('/')[4];
+  return {...row(id),education_status:({a:'not_rendered',b:'parser_miss',c:'empty_section',d:'ok'})[id],
+    experience_status:id==='d'?'partial':'ok',experience_diagnostics:id==='d'?{scroll:{last_sample:{list_tail:'placeholder'}}}:null};
+ }};
+ const first=await runProfileBatch(options);
+ assert.equal(first.summary.collection_status,"partial");
+ assert.equal(events.at(-1).collection_status,"partial");
+ assert.deepEqual(first.summary.experience_incomplete,[url("d")]);
+ assert.deepEqual(first.summary.partial_profiles,['a','b','d'].map(url));
+ assert.equal(first.summary.read_ok,1);
+ assert.deepEqual(first.summary.education_incomplete,['a','b'].map(url));
+ assert.equal(events.find(e=>e.event==='profile_completed').status,'partial');
+ const next=await runProfileBatch({...options,readProfile:async()=>assert.fail()});
+ assert.equal(next.summary.resumed_from_checkpoint,4);
+ assert.equal(next.summary.selected_results_total,1);
+ assert.deepEqual(next.summary.partial_profiles,first.summary.partial_profiles);
+});
+
+test('a visible last card cannot override unresolved scroll coverage', async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'partial-tail-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const {summary}=await runProfileBatch({outputDir,urls:[url('a')],readProfile:async()=>({
+   ...row('a'),education_status:'ok',experience_status:'partial',experience_coverage:'partial',
+   experience_diagnostics:{scroll:{reason:'scroll_budget',last_sample:{list_tail:'card',at_bottom:true}}}
+ })});
+ assert.equal(summary.read_ok,0);
+ assert.equal(summary.collection_status,'partial');
+ assert.deepEqual(summary.experience_incomplete,[url('a')]);
+});
+
+test('fresh background navigation remains charged to the batch ledger',async()=>{
+ let visits=0;
+ const page=trackPageVisits({contextId:'test',evaluate:async()=>'hidden'},()=>visits++);
+ await assert.rejects(withDetailPage(page,p=>p.goto('test'),async()=>({
+   goto(){throw new Error('navigation failed')},closeWindow:async()=>{}
+ })),/navigation failed/);
+ assert.equal(visits,1);
+});
+
+test('batch reuses one visible fallback lease and replaces a hidden lease', async () => {
+  let created = 0;
+  const closed = [];
+  const pool = createDetailPagePool(async () => {
+    const id = ++created;
+    return {id, visibility:'visible', evaluate() { return this.visibility; },
+      closeWindow: async () => closed.push(id)};
+  });
+  const first = await pool.acquire({});
+  const second = await pool.acquire({});
+  assert.equal(second.page, first.page);
+  assert.equal(second.mode,'reused_background');
+  first.page.visibility = 'hidden';
+  const third = await pool.acquire({});
+  assert.equal(third.page.id,2);
+  assert.equal(third.mode,'fresh_background');
+  await pool.close();
+  await pool.close();
+  assert.deepEqual(closed,[1,2]);
+});
+
+test('stale detail identity before dispatch uses a fresh owned page', async () => {
+  const source = {contextId:'test', evaluate:async()=>{throw new Error('Page not found: old — stale page identity');}};
+  const fresh = {evaluate:async()=>({}),closeWindow:async()=>{}};
+  let dispatches = 0;
+  const result = await withDetailPage(source, async page => {
+    dispatches++;
+    assert.equal(page,fresh);
+    return {diagnostics:{}};
+  }, async()=>fresh);
+  assert.equal(dispatches,1);
+  assert.equal(result.diagnostics.session_mode,'fresh_background');
+});
+
+test('unrelated detail visibility errors do not dispatch or allocate a fallback', async () => {
+  const source={contextId:'test',evaluate:async()=>{throw new Error('bridge disconnected');}};
+  await assert.rejects(withDetailPage(source,()=>assert.fail(),()=>assert.fail()),/bridge disconnected/);
+});
+
+test('a stale page after the section receipt preserves verified section data', async () => {
+  let reads = 0;
+  const source={contextId:'test',evaluate:async()=>{
+    if (reads) throw new Error('Page not found: old — stale page identity');
+    return 'visible';
+  }};
+  const receipt={items:[{title:'Teacher'}],diagnostics:{}};
+  const result=await withDetailPage(source,async()=>{reads++;return receipt;},()=>assert.fail());
+  assert.equal(reads,1);
+  assert.equal(result.items[0].title,'Teacher');
+  assert.equal(result.diagnostics.page_closed_after_read,true);
+});
+
+for (const status of ['partial','parser_miss','not_rendered']) {
+ test('hidden experience '+status+' keeps first receipt and visits education once',async()=>{
+  const page=fakePage(), visits=[];
+  const items=status==='partial' ? [{title:'Teacher'}] : [];
+  const result=await readProfileFromPage(page,url('a'),0,{
+   detailPool:createDetailPagePool(()=>assert.fail('duplicate navigation')),
+   getCommand:name=>({func:async(target,args)=>{
+    visits.push(name);
+    if(name==='linkedin/profile-experience'){
+     assert.equal(args.stopOnHiddenStall,true);
+     return {status,coverage:'partial',items,diagnostics:{scroll:{last_sample:{visibility:'hidden',list_tail:'placeholder'}}}};
+    }
+    return {status:'ok',items:[{school:'College'}],diagnostics:{}};
+   }})
+  });
+  assert.deepEqual(visits,['linkedin/profile-experience','hunter-linkedin/profile-education']);
+  assert.deepEqual(result.experience_items,items);
+  assert.equal(result.experience_status,status);
+  assert.equal(result.collection_status,'partial');
+  assert.equal(result.education_items[0].school,'College');
+ });
+}
+
+test('unknown outcome on the first detail stops the batch before education or the next profile', async t => {
+ const outputDir=mkdtempSync(join(tmpdir(),'profile-fallback-unknown-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const page=fakePage();
+ const fallback=fakePage();
+ fallback.closeWindow=async()=>{};
+ const detailPool=createDetailPagePool(async()=>fallback);
+ let educationReads=0;
+ const readProfile=target=>readProfileFromPage(page,target,0,{detailPool,getCommand:name=>{
+  if (name !== 'linkedin/profile-experience') return {func:async()=>{educationReads++;}};
+  return {func:async()=>{throw Object.assign(new Error('unknown'),{code:'command_result_unknown'});}};
+ }});
+ try {
+  const result=await runProfileBatch({outputDir,urls:[url('a'),url('b')],readProfile,onProgress:()=>{}});
+  assert.equal(result.summary.stopped,'command_result_unknown');
+  assert.deepEqual(result.summary.unprocessed_profiles,[url('b')]);
+  assert.deepEqual(page.calls.goto,[url('a')]);
+  assert.equal(educationReads,0);
+ } finally {
+  await detailPool.close();
+ }
+});
+
+for(const code of ['command_result_unknown','page_operation_timeout','bind_identity_mismatch','account_restricted']){
+ test('stale page message does not override '+code,async()=>{
+  const error=Object.assign(Error('Page not found: old — stale page identity'),{code});
+  const source={contextId:'offline',evaluate:async()=>{throw error;}};
+  await assert.rejects(withDetailPage(source,()=>assert.fail(),()=>assert.fail()),{code});
+ });
+}
+test('explicit foreground mode keeps the selected detail document',async()=>{
+ const source={contextId:'offline',windowMode:'foreground',evaluate:async()=> 'hidden'};
+ const result=await withDetailPage(source,async p=>{assert.equal(p,source);return {diagnostics:{}}},()=>assert.fail());
+ assert.equal(result.diagnostics.session_mode,'reuse');
+});
+
+test('education timeout checkpoints the verified basics and roles and stops',async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'partial-education-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const page=fakePage();
+ const readProfile=target=>readProfileFromPage(page,target,0,{getCommand:name=>({func:async()=>{
+  if(name.endsWith('education'))throw Object.freeze(Object.assign(Error('goto'),{code:'page_operation_timeout',details:{timeout_stage:'extract',last_verified_items:[{school:'Sample'}]}}));
+  return {status:'likely_complete',coverage:'likely_complete',items:[{title:'Teacher',company:'College'}]};
+ }})});
+ const {summary,rows}=await runProfileBatch({urls:[url('a'),url('b')],outputDir,readProfile,onProgress:()=>{}});
+ assert.equal(summary.stopped,'page_operation_timeout');
+ assert.equal(rows[0]?.collection_status,'partial');
+ assert.equal(rows[0].experience_items[0].title,'Teacher');
+ assert.equal(rows[0].education_status,'timeout');
+ assert.deepEqual(rows[0].education_items,[]);
+ assert.equal(rows[0].education_diagnostics.timeout_stage,'extract');
+ assert.equal(rows[0].education_diagnostics.last_verified_items[0].school,'Sample');
+ assert.deepEqual(rows[0].incomplete_sections,['education']);
+ assert.equal(JSON.parse(readFileSync(join(outputDir,'profiles.jsonl'),'utf8')).name,rows[0].name);
+ assert.deepEqual(page.calls.goto,[url('a')]);
+});
+
+test('education fallback stays attributed to the homepage and never replaces explicit empty or parsed items',async()=>{
+ for(const status of ['empty_section','parser_miss','not_rendered','ok']){
+  const items=status==='ok'?[{raw_text:'Detailed school'}]:[];
+  const profile=await readProfileFromPage(fakePage(),url('a'),0,{getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async(_,args)=>{
+   assert.equal(args.stopOnHiddenStall,true);
+   return {status,items,coverage:items.length?'observed_items_only':status==='empty_section'?'explicit_empty':'incomplete',source_url:url('a')+'details/education/',diagnostics:{}};
+  }}:undefined});
+  const {normalizeRow}=await import('../profile-read-batch.js');
+  const normalized=normalizeRow(profile,url('a'));
+  assert.equal(normalized.education,status==='ok'?'Detailed school':status==='empty_section'?'':'Education text');
+  assert.equal(normalized.education_text_source,status==='ok'?'detail':status==='empty_section'?null:'homepage_summary');
+  assert.deepEqual(normalized.education_items,items);
+  assert.equal(normalized.education_status,status);
+ }
+});
+
+test('experience timeout preserves verified basics and leaves education unobserved',async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'partial-experience-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const calls=[];
+ const readProfile=target=>readProfileFromPage(fakePage(),target,0,{deadlineMs:Date.now()+5000,getCommand:name=>({func:async()=>{
+   calls.push(name);
+   throw Object.assign(Error('evaluate'),{code:'page_operation_timeout'});
+ }})});
+ const {summary,rows}=await runProfileBatch({urls:[url('a'),url('b')],outputDir,readProfile,onProgress:()=>{}});
+ assert.deepEqual(calls,['linkedin/profile-experience']);
+ assert.equal(summary.stopped,'page_operation_timeout');
+ assert.equal(summary.read_ok,0);
+ assert.equal(rows[0].experience_status,'timeout');
+ assert.equal(rows[0].education_status,'not_observed');
+ assert.deepEqual(summary.outcomes[0].incomplete_sections,['experience','education']);
+ assert.equal(summary.outcomes[0].status,'partial');
+ assert.equal(JSON.parse(readFileSync(summary.rows_log,'utf8')).name,rows[0].name);
+});
+
+test('expired shared deadline prevents even the first navigation',async()=>{
+ const page=fakePage();
+ await assert.rejects(readProfileFromPage(page,url('a'),0,{deadlineMs:Date.now()-1}),{code:'page_operation_timeout'});
+ assert.deepEqual(page.calls.goto,[]);
+});
+
+test('hung experience evaluation consumes only the remaining shared budget', {timeout:3000},async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'batch-deadline-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const page=fakePage();
+ const calls=[];
+ const readProfile=target=>readProfileFromPage(page,target,0,{deadlineMs:Date.now()+250,getCommand:name=>({func:async detail=>{
+   calls.push(name);
+   page.evaluate=()=>new Promise(()=>{});
+   return detail.evaluate('never returns');
+ }})});
+ const {summary,rows}=await runProfileBatch({urls:[url('a'),url('b')],outputDir,readProfile,onProgress:()=>{}});
+ assert.deepEqual(calls,['linkedin/profile-experience']);
+ assert.equal(summary.stopped,'page_operation_timeout');
+ assert.deepEqual(summary.unprocessed_profiles,[url('b')]);
+ assert.equal(rows[0].collection_status,'partial');
+ assert.deepEqual(rows[0].incomplete_sections,['experience','education']);
+});
+
+test('no verified row leaves a readable empty log and missing sections',async t=>{
+ const outputDir=mkdtempSync(join(tmpdir(),'no-basics-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const {summary}=await runProfileBatch({urls:[url('a')],outputDir,readProfile:async()=>{throw Error('failed')},onProgress:()=>{}});
+ assert.equal(readFileSync(summary.rows_log,'utf8'),'');
+ assert.equal(summary.outcomes[0].status,'failed');
+ assert.deepEqual(summary.outcomes[0].incomplete_sections,['experience','education']);
 });

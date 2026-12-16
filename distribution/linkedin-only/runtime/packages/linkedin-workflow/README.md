@@ -1,8 +1,8 @@
 # CSKH LinkedIn SalesNav（开发源码）
 
-独立 Sales Navigator CLI + Skill 开发仓库。模型负责变化的业务需求、查询策略和匹配判断；确定性适配器负责账号核对、控件操作、结果读取和本地导出。无需 Align，生产运行时没有 Node 第三方依赖。受控浏览器开发验收使用现有 Playwright，详见 test/acceptance/README.md。
+独立 Sales Navigator CLI + Skill 开发仓库。模型负责变化的业务需求、查询策略和匹配判断；确定性适配器负责账号核对、控件操作、结果读取和本地导出。无需 Align，生产运行时没有 Node 第三方依赖。
 
-**开发候选版，尚未正式发布。** 默认查询返回首屏卡片；启用有界采集后可滚动读取整页、跨页及中断恢复。完整范围和剩余验收见 [PRD](docs/PRD.md)、[E2E 计划](docs/E2E_TEST_PLAN.md)、[状态](docs/STATUS.md)和[验收台账](docs/ACCEPTANCE.md)。
+**开发候选版，尚未正式发布。** 默认查询返回首屏卡片；启用有界采集后可滚动读取整页、跨页及中断恢复。完整范围和剩余验收见 [PRD](docs/PRD.md)、[状态](docs/STATUS.md)和[验收台账](docs/ACCEPTANCE.md)。
 
 ## 环境与首次检查
 
@@ -109,16 +109,6 @@ node src/cli.mjs export '{"input_path":"output/search.json","output_path":"outpu
 同一 Profile 的插件并发调用返回 profile_busy，不抢锁或切号。锁在系统临时目录 hunter-salesnav-locks，正常退出释放；异常留下的锁须确认原进程及浏览器动作结束后人工处理。锁不能阻止用户或其他工具操作 Chrome。
 
 JSON `ok` 不等于所有账号能力可用或名单完整；检查分项 status、completeness 和错误阶段。英文页面结构变化时停止；明确拒绝访问及结构化故障已加入回放分类；实际站点的更多错误布局、分页故障子项和独立安装验收分别记录在台账。
-
-## 开发验证
-
-```sh
-npm test
-```
-
-离线契约/编排测试与真实浏览器验收分别记录。只有已标明的实测范围可作为当前证据，不将单个账号和页面的通过外推为全部平台支持。
-
-候选包构建、项目内安装、首次任务、升级与移除见 [安装指南](docs/INSTALL.md)。构建命令为 `npm run package:candidate`，要求干净的已提交源码。
 
 ### 批量执行：避免每条操作返回首页
 

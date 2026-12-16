@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sectionResult,sectionOutput,stagePage,assertSectionPage,unwrapSection} from '../lib/section-read.js';
+import {sectionResult,sectionOutput,navigateExperience,stagePage,assertSectionPage,unwrapSection} from '../lib/section-read.js';
 test('absence without page evidence stays unknown, never empty',()=>{
  assert.equal(sectionResult([]).status,'not_rendered');
  assert.throws(()=>sectionOutput(sectionResult([])),{code:'not_rendered'});
@@ -8,6 +8,12 @@ test('absence without page evidence stays unknown, never empty',()=>{
 test('explicit empty section returns legitimate legacy empty list',()=>{
  const r=sectionResult([],{empty_observed:true});assert.equal(r.status,'empty_section');assert.deepEqual(sectionOutput(r),[]);
  assert.equal(sectionOutput(r,true).diagnostics.items_count,0);
+});
+test('a loading or failed page cannot certify an empty section',()=>{
+ assert.equal(sectionResult([],{empty_observed:true,loading_observed:true}).status,'not_rendered');
+ assert.equal(sectionResult([],{empty_observed:true,network_error_observed:true}).status,'network_error');
+ assert.equal(sectionResult([{title:'Teacher'}],{network_error_observed:true}).status,'network_error');
+ assert.throws(()=>sectionOutput(sectionResult([],{empty_observed:true,network_error_observed:true})),{code:'network_error'});
 });
 test('observed cards failing extraction are parser miss',()=>assert.equal(sectionResult([],{heading_found:true,candidate_count:2}).status,'parser_miss'));
 test('successful old callers retain array, diagnostic callers receive status',()=>{
@@ -35,13 +41,13 @@ test('education handler compensates same-page delayed rendering without re-navig
    reads++;return reads<2?{heading_found:false,education_rows:[]}:{heading_found:true,education_rows:[{school:'UNISA'}]};
  }};
  const result=await getRegistry().get('hunter-linkedin/profile-education').func(page,{'profile-url':'https://www.linkedin.com/in/test/',diagnostics:true});
- assert.equal(gotos,1);assert.equal(reads,2);assert.equal(result.status,'ok');assert.equal(result.items[0].school,'UNISA');
+ assert.equal(gotos,1);assert.ok(reads>=3);assert.equal(result.status,'ok');assert.equal(result.items[0].school,'UNISA');
 });
 test('education handler preserves unknown after bounded observations',async()=>{
  const {getRegistry}=await import('@jackwener/opencli/registry');await import('../profile-education.js');let reads=0;
  const page={goto:async()=>{},wait:async()=>{},evaluate:async script=>typeof script==='function'?{url:'https://www.linkedin.com/in/test/details/education/'}:(reads++,{education_rows:[]})};
  const result=await getRegistry().get('hunter-linkedin/profile-education').func(page,{'profile-url':'https://www.linkedin.com/in/test/',diagnostics:true});
- assert.equal(result.status,'not_rendered');assert.ok(reads>=3&&reads<=30);assert.equal(result.diagnostics.wait_timed_out,true);
+ assert.equal(result.status,'not_rendered');assert.ok(reads>=3&&reads<=62);assert.equal(result.diagnostics.wait_timed_out,true);
 });
 
 
@@ -148,4 +154,17 @@ test('recover country-qualified location from exact standalone role lines only',
  for(const text of ['Teacher\nOther School\nSep 2006 - Jul 2011\nBrighton, England, United Kingdom','Teacher\nSchool\nSep 2006 - Jul 2011\nTeaching in Brighton, England, United Kingdom'])assert.deepEqual(recover([row],text),[row]);
  const short={...row,description:'Ormskirk Teaching students'};
  assert.deepEqual(recover([short],'Teacher\nSchool\nSep 2006 - Jul 2011\nOrmskirk\nTeaching students'),[short]);
+});
+
+test('experience waits for document commit once, stops on wrong targets and shared deadline', async()=>{
+ const profile='https://www.linkedin.com/in/example/',target=profile+'details/experience/';
+ for(const [initial,code] of [['about:blank',null],[profile,null],['https://www.linkedin.com/login/','not_logged_in'],['https://www.linkedin.com/checkpoint/','verification_required'],[profile+'wrong','profile_identity_mismatch'],['about:blank','page_operation_timeout']]){
+  let time=0,calls=0;
+  const page={goto:async()=>{calls++;time=15500;},evaluate:async()=>time<22000||code?initial:target};
+  const run=navigateExperience(page,target,profile,{now:()=>time,pause:async ms=>{time+=ms;}});
+  if(code)await assert.rejects(run,{code});
+  else assert.equal((await run).goto_ack_ms,15500);
+  assert.equal(calls,1);
+  assert.ok(code ? time===(code==='page_operation_timeout'?30000:15500) : time>=22000&&time<22500);
+ }
 });

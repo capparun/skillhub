@@ -50,7 +50,7 @@ export function createTransport({ executable, timeout = 20000, windowMode = 'for
       if (!ownedPage) throw new ExecutionError('window_not_visible', 'No owned search page is available to activate.');
       searchForeground = true;
       await call(['browser', 'tab', 'select', ownedPage, '--window', 'foreground', '--session', context.session, '--profile', context.profile]);
-      return call(['browser', 'eval', '({visible:document.visibilityState === "visible",url:location.href})', '--session', context.session, '--profile', context.profile]);
+      return call(['browser', 'eval', '({visible:document.visibilityState === "visible",focused:document.hasFocus(),ready_state:document.readyState,url:location.href})', '--session', context.session, '--profile', context.profile]);
     },
     readPageVisibility: context => call(['browser', 'eval', '({url:location.href,visibility:document.visibilityState})', '--session', context.session, '--profile', context.profile]),
     readLeadSearchApi: (keywords, start, context) => call(['browser', 'eval', leadApiScript(keywords, start), '--session', context.session, '--profile', context.profile]),

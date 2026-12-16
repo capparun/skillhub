@@ -74,11 +74,44 @@ test('default ordinary gap includes exactly the requested endpoints',async()=>{
 test('short batch breaks replace the ordinary gap and preserve the schedule on resume',async()=>{
   const {createPacer}=await import('../lib/pacing.js');
   const schedule={groupEvery:6,restEvery:30};
-  for(const [random,gap,group,rest] of [[()=>0,5000,20000,60000],[()=>0.9999999,15000,30000,90000]]){
+  for(const [random,gap,group,rest] of [[()=>0,5000,20000,30000],[()=>0.9999999,15000,30000,45000]]){
     const p=createPacer({random,schedule});
     assert.deepEqual(p.delayBefore(5),{ms:gap,kind:'gap'});
     assert.deepEqual(p.delayBefore(6),{ms:group,kind:'group_pause'});
     assert.deepEqual(p.delayBefore(30),{ms:rest,kind:'rest'});
     assert.deepEqual(createPacer({random,schedule:p.schedule}).delayBefore(30),p.delayBefore(30));
   }
+});
+
+test('interrupted recovery rejects incomplete or busy adapter session evidence',async()=>{
+ const {assertRecoverySessionsIdle}=await import('../review-account.js');
+ const ready={daemonRunning:true,extensionConnected:true,contextId:'p',sessions:[]};
+ assert.doesNotThrow(()=>assertRecoverySessionsIdle(ready,'p'));
+ for (const value of [{...ready,extensionConnected:false},{...ready,extensionSessionsSupported:false},{...ready,contextId:'other'}])
+  assert.throws(()=>assertRecoverySessionsIdle(value,'p'),/recovery_session_status_unavailable/);
+ for (const session of [{surface:'adapter',inFlight:true},{surface:'adapter',inFlight:false,activeLease:{}},{surface:'adapter',inFlight:false,activeLease:null,lifecycle:'ephemeral'},{surface:'adapter'}])
+  assert.throws(()=>assertRecoverySessionsIdle({...ready,sessions:[session]},'p'),/recovery_session_busy/);
+});
+
+test('interrupted recovery checks process identity while retaining legacy compatibility',async()=>{
+ const {assertInterruptedProcessStopped}=await import('../review-account.js');
+ const opts={hostname:'host',probe:()=>{}};
+ assert.doesNotThrow(()=>assertInterruptedProcessStopped({},opts));
+ assert.throws(()=>assertInterruptedProcessStopped({in_flight_pid:12,in_flight_host:'host'},opts),/recovery_process_running/);
+ assert.throws(()=>assertInterruptedProcessStopped({in_flight_pid:12,in_flight_host:'other'},opts),/recovery_process_status_unavailable/);
+ assert.doesNotThrow(()=>assertInterruptedProcessStopped({in_flight_pid:12,in_flight_host:'host'},{...opts,probe:()=>{throw Object.assign(Error(),{code:'ESRCH'});}}));
+});
+
+test('process inspection permission errors do not permit interrupted recovery',async()=>{
+ const {assertInterruptedProcessStopped}=await import('../review-account.js');
+ assert.throws(()=>assertInterruptedProcessStopped({in_flight_pid:123,in_flight_host:'host'},{
+  hostname:'host',probe:()=>{throw Object.assign(Error('permission denied'),{code:'EPERM'});}
+ }),{code:'EPERM'});
+});
+
+test('malformed session entries cannot be interpreted as idle',async()=>{
+ const {assertRecoverySessionsIdle}=await import('../review-account.js');
+ const ready={daemonRunning:true,extensionConnected:true,contextId:'p'};
+ for (const session of [null,{}, {surface:'unknown'}])
+  assert.throws(()=>assertRecoverySessionsIdle({...ready,sessions:[session]},'p'),/recovery_session_status_unavailable/);
 });

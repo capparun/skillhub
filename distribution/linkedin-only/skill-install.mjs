@@ -96,7 +96,9 @@ export function replaceSkillSet(items,options={}){
  }
  try{
   for(const item of staged){
-   if(fs.existsSync(item.destination)){item.backup=retainedPath(item.destination,'old');rename(item.destination,item.backup);}
+   if(fs.existsSync(item.destination))item.backup=retainedPath(item.destination,'old');
+   options.record?.(item.destination,item.backup,item.stage);
+   if(item.backup)rename(item.destination,item.backup);
    rename(item.stage,item.destination);item.committed=true;
   }
  }catch(error){

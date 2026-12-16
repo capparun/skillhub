@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "customer": "linkedin-only",
-  "releaseStatus": "candidate",
+  "releaseStatus": "stable",
   "requirements": {
     "node": ">=22",
-    "opencli": "2.0.3",
+    "opencli": "2.1.0",
     "plugins": [
       {
         "name": "hunter-linkedin"
@@ -57,6 +57,6 @@
     ]
   },
   "product": "soho-sourcing",
-  "version": "2.1.51",
+  "version": "2.1.61",
   "updateServerUrl": "https://hunterskill.skills101.site"
 }

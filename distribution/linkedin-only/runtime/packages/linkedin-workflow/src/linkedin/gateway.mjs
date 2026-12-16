@@ -13,7 +13,7 @@ export const operations = {
   linkedin: {'account.inspect':['linkedin','whoami'],'person.search':['hunter-linkedin','scout'],'search.next':['hunter-linkedin','scout'],'person.read':['linkedin','profile-read'],'company.read':['linkedin','company'],'person.experience':['linkedin','profile-experience'],'person.projects':['linkedin','profile-projects'],'person.education':['hunter-linkedin','profile-education']},
 };
 const searchParameters=['keyword','location','connection','currentCompany','pastCompany','school','industry','language','limit','max_pages','cursor','anonymousPolicy','evidence'];
-const allowed = { 'account.inspect':[], 'person.search':searchParameters,'search.next':searchParameters, 'person.read':['profile_url'], 'company.read':['company'], 'person.experience':['profile_url'], 'person.projects':['profile_url'],'person.education':['profile_url'] };
+const allowed = { 'account.inspect':[], 'person.search':searchParameters,'search.next':searchParameters, 'person.read':['profile_url'], 'company.read':['company'], 'person.experience':['profile_url','full_observation'], 'person.projects':['profile_url'],'person.education':['profile_url'] };
 function fail(code) { throw Object.assign(new Error(code),{code}); }
 function object(x) { return x && typeof x === 'object' && !Array.isArray(x); }
 export function validateTask(task) {
@@ -36,21 +36,23 @@ export function compile(request, {linkedinEntry} = {}) {
   if (!linkedinEntry || !isAbsolute(linkedinEntry)) fail('linkedin_runtime_required');
   const args=[linkedinEntry,'--profile',binding.profile,...operations.linkedin[request.operation]];
   for (const [k,v] of Object.entries(request.input)) {
-    if (!allowed[request.operation].includes(k) || !(k==='evidence'?typeof v==='boolean':['string','number'].includes(typeof v))) fail('unsupported_parameter');
+    if (!allowed[request.operation].includes(k) || !(['evidence','full_observation'].includes(k)?typeof v==='boolean':['string','number'].includes(typeof v))) fail('unsupported_parameter');
     if (k==='limit' && (!Number.isInteger(v)||v<1||v>2500)) fail('invalid_limit');
     if (k==='max_pages' && (!Number.isInteger(v)||v<1||v>250)) fail('invalid_page_limit');
     if (k==='cursor' && (typeof v!=='string'||!isAbsolute(v))) fail('invalid_search_cursor');
     if (k==='anonymousPolicy' && !['stop','continue'].includes(v)) fail('invalid_anonymous_policy');
     if (k==='profile_url' && !/^https:\/\/(www\.)?linkedin\.com\/in\/[^/?#]+\/?$/.test(v)) fail('invalid_profile_url');
     if(k==='company'){if(!/^(?:[\w-]+|https:\/\/www\.linkedin\.com\/company\/[\w%-]+\/?)$/.test(v))fail('invalid_company');args.push(String(v));}
-    else args.push('--'+(k==='profile_url'?'profile-url':k==='max_pages'?'maxPages':k),String(v));
+    else args.push('--'+(k==='profile_url'?'profile-url':k==='max_pages'?'maxPages':k==='full_observation'?'full-observation':k),String(v));
   }
   if (['person.search','search.next'].includes(request.operation)&&!request.input.keyword?.trim()) fail('keyword_required');
   if (['person.read','person.experience','person.projects','person.education'].includes(request.operation)&&!request.input.profile_url) fail('profile_url_required');
   if(request.operation==='company.read'&&!request.input.company)fail('company_required');
   if(request.operation==='search.next'&&!request.input.cursor)fail('search_cursor_required');
   if(request.operation==='person.education')args.push('--diagnostics','true');
-  args.push('-f','json','--site-session','persistent');
+  const fullExperience = request.operation==='person.experience' && request.input.full_observation===true;
+  args.push('-f','json','--site-session',fullExperience?'ephemeral':'persistent');
+  if(fullExperience)args.push('--keep-tab','false');
   return {executable:process.execPath,args,provider:'linkedin'};
 }
 export async function runProcess(plan, {timeoutMs=300000,checkpointDirectory}={}) {
@@ -77,10 +79,10 @@ export function normalize(request, raw) {
     return {schema_version:1,provider:request.provider,operation:request.operation,status:'blocked',qualification:'not_evaluated',data:d,error:{code:upstream},coverage:{total_text:null,returned_count:null,completeness:'unknown',stop_reason:upstream},resume:null};
   }
   if(raw.ok && request.provider==='linkedin' && request.operation==='person.education'){
-    if(!object(d)||!Array.isArray(d.items)||!['ok','empty_section','not_rendered','parser_miss'].includes(d.status))fail('unsupported_result_shape');
+    if(!object(d)||!Array.isArray(d.items)||!['ok','empty_section','not_rendered','parser_miss','network_error'].includes(d.status))fail('unsupported_result_shape');
     if(d.items.some(row=>canonicalProfileUrl(row.profile_url??'')!==canonicalProfileUrl(request.input.profile_url)))fail('profile_identity_mismatch');
     const original=d;
-    d={...d,results:[{url:request.input.profile_url,education_items:d.items,education_status:d.status,education_coverage:d.coverage,education_source_url:d.source_url}],returned_count:1,section_count:d.items.length,completeness:['not_rendered','parser_miss'].includes(d.status)?'partial':'defined_sections_only',raw_response:original};
+    d={...d,...(d.status==='network_error'?{interruption:{code:'network_error'}}:{}),results:[{url:request.input.profile_url,education_items:d.items,education_status:d.status,education_coverage:d.coverage,education_source_url:d.source_url}],returned_count:1,section_count:d.items.length,completeness:['not_rendered','parser_miss','network_error'].includes(d.status)?'partial':'defined_sections_only',raw_response:original};
   }
   if(raw.ok && request.provider==='linkedin' && ['person.experience','person.projects','company.read'].includes(request.operation)){
     const rows=Array.isArray(d)?d:Array.isArray(d?.results)?d.results:null;
@@ -94,7 +96,11 @@ export function normalize(request, raw) {
       const canonical=u=>u.replace('://linkedin.com','://www.linkedin.com').replace(/\/$/,'');
       if(rows.some(r=>typeof r.profile_url!=='string'||canonical(r.profile_url)!==canonical(request.input.profile_url)))fail('profile_identity_mismatch');
       const section=request.operation.split('.')[1];
-      d={results:rows.length?[{url:request.input.profile_url,[section]:rows,raw:rows}]:[],returned_count:rows.length?1:0,section_count:rows.length,completeness:'defined_sections_only',raw_response:d};
+      // A list of visible rows does not certify that every section entry was
+      // rendered. Projects has no coverage signal; experience can explicitly
+      // report partial. Never upgrade either to a completed section here.
+      const sectionCoverage=rows.some(row=>row.coverage==='partial')?'partial':'unknown';
+      d={results:rows.length?[{url:request.input.profile_url,[section]:rows,[`${section}_coverage`]:sectionCoverage,raw:rows}]:[],returned_count:rows.length?1:0,section_count:rows.length,section_coverage:sectionCoverage,completeness:'partial',raw_response:d};
     }
   }
   if(raw.ok && request.provider==='linkedin' && ['person.read','person.search','search.next'].includes(request.operation)){

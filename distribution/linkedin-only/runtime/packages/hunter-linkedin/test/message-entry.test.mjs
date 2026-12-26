@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {inspectMessageEntry} from '../lib/message-entry.js';
-const profileUrl='https://www.linkedin.com/in/shawnruan/';
-function inspect(hrefs,{url=profileUrl,name='Shawn Ruan',card=true,degrees=[]}={}){
+const profileUrl='https://www.linkedin.com/in/fixture-person/';
+function inspect(hrefs,{url=profileUrl,name='Fixture Person',card=true,degrees=[]}={}){
  const links=hrefs.map(href=>({textContent:'Message',getClientRects:()=>[{}],getAttribute:()=>href}));
  const top={tagName:'SECTION',querySelectorAll:s=>s==='p,span'?degrees.map(textContent=>({textContent,getClientRects:()=>[{}]})):links,parentElement:null};
  const header={textContent:name,parentElement:card?top:null,closest:s=>s==='section'&&card?top:null};
- return JSON.parse(JSON.stringify(vm.runInNewContext(`(${inspectMessageEntry.toString()})(${JSON.stringify({profileUrl,expectedName:'Shawn Ruan'})})`,{URL,location:{href:url},document:{querySelectorAll:s=>{assert.equal(s,'main h1, main h2');return [header];}}})));
+ return JSON.parse(JSON.stringify(vm.runInNewContext(`(${inspectMessageEntry.toString()})(${JSON.stringify({profileUrl,expectedName:'Fixture Person'})})`,{URL,location:{href:url},document:{querySelectorAll:s=>{assert.equal(s,'main h1, main h2');return [header];}}})));
 }
 for(const href of ['/messaging/compose/?recipient=abc','https://www.linkedin.com/messaging/compose/?recipient=abc'])test('accepts observed header URL '+href,()=>assert.equal(inspect([href]).route,'compose'));
 test('ignores tracking differences for same recipient',()=>assert.equal(inspect(['/messaging/compose/?recipient=a&track=1','/messaging/compose/?recipient=a&track=2']).status,'entry_observed'));

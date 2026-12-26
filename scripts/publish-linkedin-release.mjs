@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
-import {readAcceptanceBundle} from './lib/linkedin-acceptance-guard.mjs';
+import {readAcceptanceBundle,verifyLinkedinPages} from './lib/linkedin-acceptance-guard.mjs';
 import {validateExpectedRelease, lockExpectedLinkedinRelease} from './lib/linkedin-release-guard.mjs';
 
 const args=process.argv.slice(2);
@@ -25,6 +25,7 @@ const acceptanceFile=option('--acceptance-file');
 if(!acceptanceFile)throw new Error('Provide --acceptance-file with artifact-bound Mac and Windows real-machine evidence');
 const acceptancePath=path.resolve(acceptanceFile);
 readAcceptanceBundle(release,acceptancePath,{fs,path});
+await verifyLinkedinPages(release);
 if(args.includes('--check-only')){
  console.log(JSON.stringify({checked:true,published:false,...release}));
  process.exit(0);

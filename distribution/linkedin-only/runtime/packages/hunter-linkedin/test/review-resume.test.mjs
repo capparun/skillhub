@@ -115,3 +115,26 @@ test('malformed session entries cannot be interpreted as idle',async()=>{
  for (const session of [null,{}, {surface:'unknown'}])
   assert.throws(()=>assertRecoverySessionsIdle({...ready,sessions:[session]},'p'),/recovery_session_status_unavailable/);
 });
+
+test('recovery allows slow local startup and fails closed with distinct diagnostics', async()=>{
+ const {inspectSessions}=await import('../review-account.js');
+ const ready={daemonRunning:true,extensionConnected:true,contextId:'p',sessions:[]};
+ const reply=data=>({status:0,stdout:JSON.stringify({ok:true,data})});
+ let calls=0;
+ inspectSessions('p',(_,args,opts)=>{
+   calls++;
+   assert.equal(opts.timeout,45000);
+   assert.equal(opts.windowsHide,true);
+   assert.deepEqual(args.slice(1),['browser','session','list','--profile','p']);
+   return reply(ready);
+ });
+ assert.equal(calls,1);
+ for(const [result,reason] of [
+   [{error:{code:'ETIMEDOUT'},status:null},/timeout/],
+   [{status:1},/child_exit/],
+   [{status:0,stdout:'bad'},/invalid_json/],
+   [reply({...ready,contextId:'q'}),/status_unavailable/],
+   [reply({...ready,extensionConnected:false}),/status_unavailable/],
+   [reply({...ready,sessions:[{surface:'adapter',inFlight:true}]}),/session_busy/]
+ ]) assert.throws(()=>inspectSessions('p',()=>result),reason);
+});

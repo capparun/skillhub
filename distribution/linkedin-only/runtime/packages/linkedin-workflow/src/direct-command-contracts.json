@@ -3,7 +3,7 @@
   "contracts": [
     {
       "command": "linkedin profile-read",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-read.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/profile-read.js",
       "input": {
         "profile-url": {
           "type": "string",
@@ -55,7 +55,7 @@
     },
     {
       "command": "linkedin profile-experience",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-experience.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/profile-experience.js",
       "input": {
         "full-observation": {
           "type": "boolean",
@@ -117,7 +117,7 @@
     },
     {
       "command": "linkedin profile-projects",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/profile-projects.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/profile-projects.js",
       "input": {
         "profile-url": {
           "type": "string",
@@ -296,7 +296,7 @@
         "live": "not_checked_current_candidate"
       },
       "command": "linkedin company",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/company.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/company.js",
       "input": {
         "company": {
           "type": "string",
@@ -345,7 +345,7 @@
         "live": "not_checked_current_candidate"
       },
       "command": "linkedin whoami",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/auth.js + clis/_shared/site-auth.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/auth.js + clis/_shared/site-auth.js",
       "input": {},
       "output": {
         "adapter_return": "object",
@@ -595,7 +595,7 @@
     },
     {
       "command": "linkedin connections",
-      "source": "@jackwener/opencli@2.0.2/clis/linkedin/connections.js",
+      "source": "@jackwener/opencli@2.1.0/clis/linkedin/connections.js",
       "input": {
         "limit": {
           "type": "integer",

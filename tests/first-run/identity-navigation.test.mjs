@@ -5,8 +5,11 @@ import {execute,normalize} from '../../distribution/linkedin-only/runtime/packag
 const target='https://www.linkedin.com/in/candidate/';
 for(const origin of ['https://www.linkedin.com','about:blank'])test(`identity probe navigation from ${origin}`,async()=>{
  const navigations=[];let reads=0;
- const page={getCookies:async()=>[{name:'li_at',value:'fixture'}],goto:async url=>navigations.push(url),evaluate:async()=>++reads===1?{origin,path:'/in/previous/'}:{logged_in:true,public_id:'self',name:'Self'}};
+ const page={getCookies:async()=>[{name:'li_at',value:'fixture'}],goto:async url=>navigations.push(url),evaluate:async script=>script.includes('origin:location')?
+  {origin:navigations.length?new URL(target).origin:origin,path:navigations.length?'/in/candidate/':'/in/previous/'}:
+  (++reads,{logged_in:true,public_id:'self',name:'Self'})};
  assert.equal((await probeIdentity(page,target)).public_id,'self');
+ assert.equal(reads,1);
  assert.deepEqual(navigations,origin==='about:blank'?[target]:[]);
 });
 test('missing session and login page never navigate or issue identity API read',async()=>{

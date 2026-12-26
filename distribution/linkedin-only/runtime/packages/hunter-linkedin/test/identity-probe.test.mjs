@@ -61,3 +61,50 @@ test('browser measures headers, body and parsing separately without changing ide
  const {headers_ms,body_ms,parse_ms}=JSON.parse(log.mock.calls[0].arguments[0]);
  assert.deepEqual([headers_ms,body_ms,parse_ms],[2100,50,1]);
 });
+
+test('fast reuse and slow navigation both return immediately on confirmed identity',async t=>{
+ const {probeIdentity}=await import('../lib/identity-probe.js');
+ const log=t.mock.method(console,'error',()=>{});
+ for(const slow of [false,true]){
+  let ms=0, visits=0, requests=0;
+  const result=await probeIdentity({
+   getCookies:async()=>{ms+=slow?32000:1;return [{name:'li_at',value:'private'}]},
+   goto:async(_,opts)=>{visits++;assert.equal(opts.waitUntil,'none');ms+=40000},
+   evaluate:async s=>{
+    if(s.includes('origin:location'))return {origin:slow&&!visits?'null':'https://www.linkedin.com',path:'/'};
+    requests++;return {logged_in:true,name:'Example',public_id:'private'};
+   }
+  },'https://www.linkedin.com/in/private/',{now:()=>ms,progress:true});
+  assert.equal(result.logged_in,true);
+  assert.equal(visits,Number(slow));assert.equal(requests,1);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).elapsed_ms,slow?72000:1);
+ }
+ assert.doesNotMatch(JSON.stringify(log.mock.calls.map(c=>c.arguments)),/private|Example/);
+});
+test('exhausted identity budget stops before dispatching another operation',async t=>{
+ const {probeIdentity}=await import('../lib/identity-probe.js');
+ let ms=0;
+ const log=t.mock.method(console,'error',()=>{});
+ await assert.rejects(probeIdentity({getCookies:async()=>{ms=90001;return [{name:'li_at',value:'secret'}]},
+ evaluate:()=>assert.fail()},'https://www.linkedin.com/in/example/',{now:()=>ms,progress:true}),/command_result_unknown/);
+ assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).stage,'cookies_ms');
+ assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).completed,false);
+});
+
+test('one post-navigation call checks origin and login before any identity fetch',async()=>{
+ const {probeIdentity}=await import('../lib/identity-probe.js');
+ const {runInNewContext}=await import('node:vm');
+ for(const [url,code] of [['https://other.example/','identity_document_unconfirmed'],['https://www.linkedin.com/checkpoint/','login_required'],['https://www.linkedin.com/login','login_required'],['https://www.linkedin.com/authwall','login_required'],['https://www.linkedin.com/search/results/people/',null]]){
+  let calls=0,fetches=0,visits=0;
+  const page={getCookies:async()=>[{name:'li_at',value:'fixture'}],goto:async()=>{visits++},
+   evaluate:async script=>{
+    calls++;
+    return runInNewContext(script,{location:new URL(visits?url:'about:blank'),document:{cookie:'JSESSIONID=fake'},performance,
+      fetch:async()=>{fetches++;return {ok:true,status:200,json:async()=>({miniProfile:{publicIdentifier:'example',firstName:'Example'}}),text:async()=>'{"miniProfile":{"publicIdentifier":"example","firstName":"Example"}}'};}});
+   }};
+  const result=probeIdentity(page,'https://www.linkedin.com/search/results/people/');
+  if(code)await assert.rejects(result,{code});
+  else assert.equal((await result).public_id,'example');
+  assert.equal(calls,2);assert.equal(visits,1);assert.equal(fetches,code?0:1);
+ }
+});

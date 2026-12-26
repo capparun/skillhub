@@ -12,7 +12,7 @@ export async function readEducation(page, profileUrlInput, {maxWaitMs=45000,sett
   const profileUrl=String(profileUrlInput??'');
   const target=anchorSectionUrl(profileUrl,'education');
   const started=now(),deadline=started+maxWaitMs;
-  page=stagePage(page,{timeoutMs:maxWaitMs,deadlineMs:deadline,now});
+  page=stagePage(page,{sectionNavigation:true,timeoutMs:maxWaitMs,deadlineMs:deadline,now});
   const timings={navigation_started_ms:0,navigation_completed_ms:null,identity_confirmed_ms:null,first_body_ms:null,content_stable_ms:null,exited_ms:null};
   const startedAt=new Date().toISOString();
   let stage = "navigation";
@@ -44,7 +44,7 @@ export async function readEducation(page, profileUrlInput, {maxWaitMs=45000,sett
   timings.normalization_ms = 0;
   try {
   // The same-page loop below applies its own education-specific stability check.
-  await page.goto(target, {settleMs:250});
+  await page.goto(target, {waitUntil:'none'});
   timings.navigation_completed_ms=now()-started;
   const commitDeadline = Math.min(deadline, now() + 3000);
   let result,signature='',stableSince=null;

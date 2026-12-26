@@ -758,3 +758,11 @@ test('unspecified mode must not activate a hidden tab',async()=>{
  assert.equal(result.selection_requested,false);
  assert.equal(experienceCoverageFromScroll(result),'partial');
 });
+
+test('immobile off-bottom experience viewport never certifies completion',async()=>{
+ let clock=0;
+ const result=await scrollExperience({evaluate:async()=>({top:0,height:900,viewport:500,busy:false,card_count:4,list_tail:'card',scroll_written:true}),wait:async({time})=>{clock+=time*1000}},.7,()=>clock);
+ assert.equal(result.reason,'scroll_stalled');
+ assert.equal(result.last_sample.at_bottom,false);
+ assert.ok(clock<10000);
+});

@@ -81,6 +81,9 @@ export async function withCommandBridge({inspect=inspectWindowsEnvironment,start
   signal?.throwIfAborted();
   let state=await probe();timings.initial_probe_ms=elapsed();
   if(state.status==='failed')throw fail('bridge_probe_failed',state.detail);
+  // A nested read must not silently replace an external task bridge.
+  const pinned=process.env.HUNTER_LINKEDIN_TASK_PID;
+  if(pinned&&(!state.running||String(state.pid)!==pinned))throw fail('bridge_session_lost');
   if(previousLease&&(!state.running||!(await borrowed(state.pid))))throw fail('bridge_session_lost');
   if(state.running&&await owned(state.pid)&&!(await borrowed(state.pid)))throw fail('bridge_session_busy');
   if(state.running)action="reuse";

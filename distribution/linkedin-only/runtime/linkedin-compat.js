@@ -1,3 +1,5 @@
+import {canonicalLinkedInProfileUrl} from './packages/hunter-linkedin/lib/profile-url.js';
+import {loadSections} from './packages/hunter-linkedin/lib/profile-loading.js';
 import {unwrapSection, navigateExperience, stagePage, sectionResult, sectionOutput, observeSection, assertSectionPage, readUndatedExperience, readExperienceCards, reconcileExperienceFrames, mergeExperienceCards, partitionExperienceRows, recoverExperienceLocations} from './packages/hunter-linkedin/lib/section-read.js';
 import {observeExperience, assessExperience, readExperienceEmployer, selfEmploymentEvidence, directExperienceEvidence, experienceHeaderEvidence, inferredEmployerEvidence} from './packages/hunter-linkedin/lib/profile-evidence.js';
 import {profileContent} from './packages/hunter-linkedin/lib/profile-content.js';
@@ -15,13 +17,6 @@ export function scrollContent() {
   const scroller = main && /auto|scroll/.test(getComputedStyle(main).overflowY)
     ? main : document.scrollingElement;
   if (scroller) scroller.scrollTop += Math.max(500, scroller.clientHeight * 0.85);
-}
-
-export async function loadVisibleContent(page, times = 8) {
-  for (let i = 0; i < Math.min(10, times); i++) {
-    await page.evaluate(scrollContent);
-    await page.wait(0.7);
-  }
 }
 
 // Bottom stability is a stop condition, not proof that LinkedIn has no more rows.
@@ -56,7 +51,7 @@ function advanceExperienceScroll(resetRestoredPosition, captureEvidence, useWind
     || content?.querySelector('[data-component-type="LazyColumn"][data-testid*="ExperienceDetailsSection"]');
   let scroller = document.scrollingElement;
   for (let node = (column?.parentElement ? column : content) || workspace; node && node !== document.body; node = node.parentElement) {
-    if (node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(node).overflowY)) {
+    if (node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(node).overflowY)) {
       scroller = node;
       break;
     }
@@ -163,7 +158,7 @@ export async function scrollExperience(page, interval = 0.7, now = () => perform
   let pendingCards = null;
   let previous, firstTop = null, restoredTop = null, stableSince = null;
   let lastSample = null;
-  let hiddenTailSince = null;
+  let hiddenTailSince = null, stationarySince = null;
   let observations = 0;
   let scrollWrites = 0;
   let reason = 'scroll_budget';
@@ -223,6 +218,16 @@ export async function scrollExperience(page, interval = 0.7, now = () => perform
     if (captureEvidence && scrollSamples.length < 80) scrollSamples.push(lastSample);
     const unchanged = previous && state.visibility === previous.visibility && state.list_tail === previous.list_tail && state.card_count === previous.card_count && state.height === previous.height && state.text_length === previous.text_length
       && state.tail_key === previous.tail_key && state.last_text === previous.last_text && state.content_hash === previous.content_hash;
+    // A stationary viewport is not evidence that we reached the bottom.
+    if (!fullObservation && (state.scroll_written || state.window_step) && state.card_count > 0 && state.list_tail === "card" && !bottom && !state.busy && unchanged && state.top === previous.top &&
+        state.viewport === previous.viewport && state.viewport > 0) {
+      stationarySince ??= now();
+      if (now()-stationarySince >= 7000) {
+        reason='scroll_stalled';
+        previous=state;
+        break;
+      }
+    } else stationarySince=null;
     // Keep the observed rows and report partial without a second navigation.
     if (stopOnHiddenStall && bottom && state.visibility === 'hidden' && !state.busy
       && (state.list_tail === 'placeholder' || (state.list_tail === 'unknown' && state.card_count === 0))) {
@@ -333,7 +338,7 @@ export function readProfilePage() {
   const headline = lines.find(line => line !== name && line !== location && !/^[·•]|^((?:1st|2nd|3rd|[123]\s*度)\s*\+?|联系方式|聯絡資料|聯絡資訊|发消息|發訊息|更多|关注|關注|加为好友|she\s*\/\s*her|he\s*\/\s*him|they\s*\/\s*them|Contact info|Message|Follow|Connect|More|Open to|Add section|View .*verifications)$/i.test(line)) || '';
   const metrics = section(/^Analytics$|^分析$/i);
   return {
-    profile_url: locationHref(), name, headline, location,
+    section_probe: true, profile_url: locationHref(), name, headline, location,
     education_detail_url: educationLink?.href,
     education_dom: educationRegion ? {
       visible: clean(educationRegion.innerText),
@@ -445,7 +450,7 @@ export async function installLinkedInCompatibility(packageRoot) {
         }
         if (!resolution.profile_url) resolution = await verifyProfileReference(page,url,snapshot);
         for (const [key,value] of Object.entries(snapshot)) {
-          if (!value) continue;
+          if (!value || key === "section_probe") continue;
           if (!analyticsMode && row[key]) {
             const incorrectHeadline = key === 'headline' && (row.headline === snapshot.location ||
               /^(she|he|they)\s*\//i.test(row.headline) || row.headline === row.location);
@@ -464,6 +469,15 @@ export async function installLinkedInCompatibility(packageRoot) {
         await page.evaluate(scrollContent);
         await page.wait(0.8);
       } else {
+        if (snapshot.section_probe) {
+          if (!url.includes('/in/ACo') && !/^\/in\/me\/?$/.test(new URL(url).pathname) && canonicalLinkedInProfileUrl(url)!==canonicalLinkedInProfileUrl(snapshot.profile_url)) {
+            throw Object.assign(new Error('Unexpected profile route'), {code:'profile_identity_mismatch'});
+          }
+          const current = await loadSections(page,snapshot.profile_url);
+          if (!current.name || current.name !== snapshot.name) throw Object.assign(new Error('Profile identity changed'), {code:'profile_identity_mismatch'});
+          Object.assign(row,current.sections,{homepage:current});
+          break;
+        }
         if (profileContent(row).content_status === 'content_observed') break;
         await new Promise(resolve => setTimeout(resolve, 500));
       }
@@ -481,6 +495,7 @@ export async function installLinkedInCompatibility(packageRoot) {
     const row = await openProfile(page,args,observations);
     const normalized = profile.__test__.normalizeProfile(row);
     return [{...normalized,...profileContent(normalized),
+      homepage:row.homepage, collection_status:row.homepage?.reason==='stable'?'summary_only':'partial',
       education_coverage: normalized.education ? 'visible_summary_only' : 'not_observed',
       education_complete: false, education_detail_url: row.education_detail_url || null,
       ...(row.education_observations ? {education_observations: row.education_observations} : {}),...(observations ? {experience_evidence:assessExperience(observations,normalized)} : {}),requested_profile_url:row.requested_profile_url,profile_reference:row.profile_reference,identity_resolution:row.identity_resolution}];
@@ -506,15 +521,19 @@ export async function installLinkedInCompatibility(packageRoot) {
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
     const timings = {goto_completed_ms: null};
+    let readiness;
     try {
-      Object.assign(timings, await navigateExperience(navigationPage, details, resolved));
+      // The committed document probe already carries the first list observation.
+      const navigation = await navigateExperience(navigationPage, details, resolved);
+      readiness = navigation.readiness;
+      timings.goto_ack_ms = navigation.goto_ack_ms;
+      timings.document_checks = navigation.document_checks;
       timings.goto_completed_ms = elapsed();
     } catch (error) {
       error.details = {...error.details, navigation_timings: {...timings, ...error.details?.navigation_timings, failed_ms: elapsed()}};
       throw error;
     }
-    let readiness = shared.unwrapEvaluateResult(await page.evaluate(observeSection));
-    assertSectionPage(readiness, details);
+
     const cardsReady = state => state.heading_found && state.candidate_count > 0
       && state.loading_observed === false && !state.network_error_observed;
     const waitStart = elapsed();

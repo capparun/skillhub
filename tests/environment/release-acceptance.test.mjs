@@ -26,3 +26,20 @@ test('planned external windows and security changes also fail smooth acceptance'
   assert.throws(()=>validateAcceptance(release,e,()=>bytes),/in-app operation/);
  }
 });
+
+test('disclosed QA incidents require reconciliation and no business intervention',()=>{
+ const e=fixture(),w=e.runs.windows;
+ Object.assign(w,{unplanned_technical_interventions:1,business_interventions:0,reports:{original:sha},
+  qa_incidents:[{id:'one',phase:'post_install_inspection',business_impact:false,review:'accepted_with_disclosure',description:'deleted backup',report_sha256:sha}]});
+ function check(v,record=v){
+  const b=Buffer.from(JSON.stringify(record));
+  v.evidence_sha256=createHash('sha256').update(b).digest('hex');
+  return validateAcceptance(release,{...e,runs:{...e.runs,windows:v}},f=>f===v.evidence_file?b:bytes);
+ }
+ w.evidence_file='windows.json';
+ check(w);
+ for(const change of [{business_interventions:1},{unplanned_technical_interventions:0},{qa_incidents:[]},{reports:{}},
+  ...[{business_impact:true},{phase:'search'},{review:null}].map(x=>({qa_incidents:[{...w.qa_incidents[0],...x}]}))])
+  assert.throws(()=>check({...w,...change}));
+ assert.throws(()=>check(w,{...w,business_interventions:1}));
+});

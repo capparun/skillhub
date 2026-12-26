@@ -7,7 +7,8 @@
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
-    "@hunter/core": "2.0.8"
+    "@hunter/core": "2.0.8",
+    "jpeg-js": "0.4.4"
   },
   "peerDependencies": {
     "@jackwener/opencli": "2.1.0"

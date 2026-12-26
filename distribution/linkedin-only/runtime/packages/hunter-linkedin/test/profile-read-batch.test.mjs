@@ -372,6 +372,8 @@ test('uncertain timeout retains the in-flight marker and blocks silent resume',a
  const options={urls:[url('a'),url('b')],outputDir:join(dir,'output'),accountProfile:'test-profile',stateRoot:join(dir,'state'),readProfile:async()=>{throw Object.assign(new Error('timeout'),{code:'page_operation_timeout'});},onProgress:()=>{}};
  const first=await runProfileBatch(options);
  assert.equal(first.summary.account_activity.in_flight,url('a'));
+ assert.equal(first.summary.recovery_required,true);
+ assert.equal(first.summary.recovery_reason,'page_operation_timeout');
  await assert.rejects(runProfileBatch(options),/review_interrupted_inspect_before_resume/);
 });
 
@@ -452,7 +454,7 @@ test('visible page reused without selecting a tab',async()=>{
  const d=await withDetailPage(owner,async p=>{assert.equal(p,owner);return {diagnostics:{}}},()=>assert.fail());
  assert.equal(d.diagnostics.session_mode,'reuse');
 });
-test('partial rows persist, resume without redispatch and do not count as successes',async t=>{
+test('partial rows persist and count as delivered without counting as complete',async t=>{
  const outputDir=mkdtempSync(join(tmpdir(),'missing-detail-'));
  t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
  const events=[];
@@ -471,7 +473,7 @@ test('partial rows persist, resume without redispatch and do not count as succes
  assert.equal(events.find(e=>e.event==='profile_completed').status,'partial');
  const next=await runProfileBatch({...options,readProfile:async()=>assert.fail()});
  assert.equal(next.summary.resumed_from_checkpoint,4);
- assert.equal(next.summary.selected_results_total,1);
+ assert.equal(next.summary.selected_results_total,4); assert.equal(next.summary.selected_complete_total,1);
  assert.deepEqual(next.summary.partial_profiles,first.summary.partial_profiles);
 });
 
@@ -694,4 +696,223 @@ test('no verified row leaves a readable empty log and missing sections',async t=
  assert.equal(readFileSync(summary.rows_log,'utf8'),'');
  assert.equal(summary.outcomes[0].status,'failed');
  assert.deepEqual(summary.outcomes[0].incomplete_sections,['experience','education']);
+});
+
+test('selected partial results remain deliverable on first read and resume',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'profile-partial-delivery-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const target=url('partial-delivery');
+ const first=await runProfileBatch({urls:[target],outputDir:dir,readProfile:async u=>({
+   ...row('partial-delivery'),profile_url:u,homepage:{reason:'stable_with_unresolved_slots'},
+ })});
+ assert.equal(first.summary.selected_results_total,1);
+ assert.equal(first.summary.selected_complete_total,0);
+ assert.equal(first.summary.outcomes[0].status,'partial');
+ const resumed=await runProfileBatch({urls:[target],outputDir:dir,readProfile:async()=>assert.fail('unexpected reread')});
+ assert.equal(resumed.summary.selected_results_total,1);
+ assert.equal(resumed.profiles.length,1);
+});
+
+test('explicit visible detail isolation owns and closes a separate foreground lease',async()=>{
+ const owner={contextId:'fixture',windowMode:'foreground',evaluate:async()=> 'hidden'};
+ let closed=0;
+ const child={closeWindow:async()=>{closed++;},evaluate:async()=>({url:'https://www.linkedin.com/in/fixture/',title:'Fixture'})};
+ const value=await withDetailPage(owner,async page=>{
+   assert.equal(page,child);
+   return {trace:[]};
+ },async (page,mode)=>{
+   assert.equal(page,owner);
+   assert.equal(mode,'foreground');
+   return child;
+ },{acquire:()=>assert.fail('background pool used')},undefined,true);
+ assert.equal(value.session_mode,'fresh_foreground');
+ assert.equal(value.pre_dispatch_visibility,'hidden');
+ assert.equal(closed,1);
+});
+
+test('visible education stall hands off to same-profile education and delivers partial', async t => {
+ const outputDir=mkdtempSync(join(tmpdir(),'profile-education-handoff-'));
+ t.after(()=>rmSync(outputDir,{recursive:true,force:true}));
+ const target=url('education-handoff');
+ const page=fakePage();
+ const evaluate=page.evaluate;
+ page.evaluate=async script=>{
+   if(String(script).includes('discoverOwnDetailLinks')) return {
+     url:target,name:'Person education-handoff',hidden:false,bottom:true,busy:true,
+     placeholders:0,pending:['education','education'],sections:{experience:'Experience text'},
+   };
+   if(String(script).includes('document.visibilityState')) {assert.match(String(script),/warning:/);return {visibility:'visible',url:target};}
+   return evaluate(script);
+ };
+ const {rows,summary}=await runProfileBatch({
+   page,urls:[target],outputDir,
+   readProfile:value=>readProfileFromPage(page,value,0,{
+     adaptive:true,freshHomepage:true,
+     getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async(detail,args)=>{
+       assert.equal(args['profile-url'],target);
+       const source=target+'details/education/';
+       await detail.goto(source);
+       return {status:'ok',coverage:'observed_items_only',source_url:source,
+         items:[{school:'School education-handoff',raw_text:'School education-handoff | MA',
+           education_evidence:{same_page:true,source_url:source}}]};
+     }}:undefined,
+   }),
+ });
+ const result=rows[0];
+ assert.equal(result.homepage.reason,'education_deferred_homepage_partial');
+ assert.ok(result.homepage.elapsed_ms>=8000 && result.homepage.elapsed_ms<45000);
+ assert.deepEqual(Object.keys(result.homepage.timing_ms),['bind','goto','safety_and_visibility','readiness','extract_and_verify','observation']);
+ assert.equal(Object.values(result.homepage.timing_ms).reduce((a,b)=>a+b,0),result.collection_timing_ms.basics);
+ assert.equal(result.homepage.document_navigation,null);
+ assert.equal(result.homepage.visibility_timeline.after_creation.state,'not_materialized');
+ assert.equal(result.homepage.visibility_timeline.after_navigation.state,'visible');
+ assert.equal(result.homepage.visibility_timeline.first_observation.state,'visible');
+ assert.deepEqual(page.calls.goto,[target,target+'details/education/']);
+ assert.equal(result.education_status,'ok');
+ assert.equal(result.education_source_url,target+'details/education/');
+ assert.equal(result.education_items[0].education_evidence.same_page,true);
+ assert.ok(result.education.includes('School education-handoff'));
+ assert.ok(result.incomplete_sections.includes('homepage'));
+ assert.equal(summary.selected_results_total,1);
+ assert.equal(summary.selected_complete_total,0);
+ assert.equal(JSON.parse(readFileSync(join(outputDir,'profiles.json'),'utf8'))[0].collection_status,'partial');
+});
+
+test('isolated visible navigation is not cut at the evaluate timeout',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const source={contextId:'test',windowMode:'foreground',evaluate:async()=>'visible'};
+ await withDetailPage(source,async p=>{
+  const go=p.goto('test');
+  await Promise.resolve();
+  t.mock.timers.tick(24500);
+  await go;
+ },async()=>({goto:()=>new Promise(resolve=>setTimeout(resolve,24000)),evaluate:async()=>false,closeWindow:async()=>{}}),null,Date.now()+60000,true);
+});
+test('recovery marker preserves a partial checkpoint with body',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'resume-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const checkpoint=join(dir,'checkpoint.jsonl');
+ writeFileSync(checkpoint,[{status:'partial',error:'page_operation_timeout'},{status:'failed',error:'interrupted_unverified'}].map(x=>JSON.stringify({...x,profile_url:url('a')})).join('\n'));
+ writeFileSync(join(dir,'profiles.jsonl'),JSON.stringify({...row('a'),collection_status:'partial'})+'\n');
+ const resume=async()=> (await runProfileBatch({urls:[url('a')],outputDir:dir,readProfile:()=>assert.fail('unexpected dispatch'),onProgress:()=>{}})).summary;
+ const kept=await resume();
+ assert.equal(kept.resumed_from_checkpoint,1);
+ assert.equal(kept.selected_complete_total,0);
+ writeFileSync(join(dir,'profiles.jsonl'),'');
+ writeFileSync(join(dir,'profiles.json'),'[]');
+ assert.equal((await resume()).skipped_failed_from_checkpoint,1);
+});
+
+test('missing detail routes require incomplete verified public profile and no conflicting evidence',async()=>{
+ const {missingDetailRoute:route}=await import('../profile-read-batch.js');
+ const home={name:'Sample',reason:'hidden_stalled',links:{},states:{certifications:'not_rendered'}};
+ for(const k of ['certifications','skills'])assert.equal(route(url('sample'),home,k),url('sample')+'details/'+k+'/');
+ for(const patch of [{name:''},{reason:'stable'},{states:{certifications:'empty_section'}},{links:{certifications:url('other')}}])assert.equal(route(url('sample'),{...home,...patch},'certifications'),null);
+ for(const u of [url('me'),url('ACo123'),url('a%2Fb'),'https://example.org/in/sample/'])assert.equal(route(u,home,'skills'),null);
+});
+
+test('hidden homepage without links hands off after education, retaining uncounted certificates as partial',async()=>{
+ const target=url('sample'),page=fakePage(),evaluate=page.evaluate;
+ const cert=target+'details/certifications/',edu=target+'details/education/';
+ page.evaluate=async script=>{
+  if(String(script).includes('discoverOwnDetailLinks')){
+   if(page.calls.goto.at(-1)===cert)return {url:cert,bottom:true,hidden:false,busy:false,cards:['One','Two'],count:2,expected:0,sections:{}};
+   return {url:target,name:'Person sample',hidden:true,bottom:true,busy:true,placeholders:2,pending:[],sections:{}};
+  }
+  return evaluate(script);
+ };
+ const result=await readProfileFromPage(page,target,0,{adaptive:true,certificates:true,
+  getCommand:name=>name==='hunter-linkedin/profile-education'?{func:async detail=>{
+   await detail.goto(edu);return {status:'ok',items:[{school:'School',raw_text:'School'}]};
+  }}:undefined});
+ assert.deepEqual(page.calls.goto,[target,edu,cert]);
+ assert.equal(result.certification_detail.reason,'observed_unverified_total');
+ assert.equal(result.certification_detail.expected,null);
+ assert.equal(result.certification_detail.cards.length,2);
+ assert.ok(result.incomplete_sections.includes('certifications'));
+});
+
+test('only a hidden ephemeral adapter homepage selects its own target once',async()=>{
+ const {prepareBackgroundHome}=await import('../profile-read-batch.js');
+ const selected=[];
+ const page={contextId:'profile',windowMode:'background',surface:'adapter',siteSession:'ephemeral',
+   getActivePage:()=> 'bound-id',selectTab:async id=>selected.push(id),evaluate:async()=> 'visible'};
+ for(const override of [{surface:'browser'},{siteSession:'shared'},{windowMode:'foreground'},
+   {getActivePage:()=>0},{getActivePage:()=>''},{contextId:null}]){
+   assert.equal(await prepareBackgroundHome({...page,...override},'hidden'),null);
+ }
+ for(const state of ['visible','stale'])assert.equal(await prepareBackgroundHome(page,state),null);
+ assert.equal(await prepareBackgroundHome(page,'hidden'),'visible');
+ assert.deepEqual(selected,['bound-id']);
+});
+test('background selection cannot silently switch target or swallow uncertain outcomes',async()=>{
+ const {prepareBackgroundHome}=await import('../profile-read-batch.js');
+ let id='first';
+ const page={contextId:'p',windowMode:'background',surface:'adapter',siteSession:'ephemeral',
+   getActivePage:()=>id,selectTab:async()=>{id='other'}};
+ await assert.rejects(prepareBackgroundHome(page,'hidden'),{code:'profile_identity_mismatch'});
+ await assert.rejects(prepareBackgroundHome({...page,selectTab:async()=>{throw Error('unknown outcome')}},'hidden'),/unknown outcome/);
+});
+test('blank preparation binds only a newly owned ephemeral page before navigation',async()=>{
+ const {bindBlankHome}=await import('../profile-read-batch.js');
+ let target,opens=0;
+ const page={contextId:'profile',windowMode:'background',surface:'adapter',siteSession:'ephemeral',
+   getActivePage:()=>target,setActivePage:id=>{target=id},newTab:async(...args)=>{assert.deepEqual(args,[]);opens++;return 'own'},
+   evaluate:async()=> 'visible'};
+ for(const change of [{surface:'browser'},{windowMode:'foreground'},{siteSession:'shared'}])
+   assert.equal(await bindBlankHome({...page,...change}),null);
+ assert.equal(await bindBlankHome(page),'visible');
+ assert.equal(target,'own');
+ assert.equal(await bindBlankHome(page),null);
+ assert.equal(opens,1);
+});
+
+test('only proven local deadline before dispatch ends the attempt without freezing the account',async t=>{
+ const {stagePage}=await import('../lib/section-read.js');
+ for(const forged of [false,true]){
+  const dir=mkdtempSync(join(tmpdir(),'profile-deadline-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  let visits=0;
+  const page=stagePage({goto(){visits++;throw Object.assign(new Error('timeout'),{code:'page_operation_timeout',details:{dispatched:false}});}},
+    {deadlineMs:forged?Infinity:1,now:()=>2});
+  const result=await runProfileBatch({urls:[url('a'),url('b')],outputDir:join(dir,'output'),accountProfile:'test-profile',stateRoot:join(dir,'state'),readProfile:()=>page.goto(),onProgress:()=>{}});
+  assert.equal(visits,Number(forged));
+  assert.equal(result.summary.stopped,'page_operation_timeout');
+  assert.equal(result.summary.recovery_required,forged);
+  assert.deepEqual(result.summary.unprocessed_profiles,[url('b')]);
+ }
+});
+
+test('verified education replaces only a pending homepage summary in delivery',async t=>{
+ const {collectionState}=await import('../lib/profile-coverage.js');
+ const base=url('sample'), source=base+'details/education/';
+ const receipt={...row('sample'),homepage:{url:base,reason:'detail_routes_ready_homepage_partial',
+   hidden:false,bottom:true,busy:true,scope_busy:false,placeholders:0,slots:[],unparsed:[],
+   pending:['education'],states:{education:'loading',experience:'visible_summary_only'}},
+   experience_status:'likely_complete',experience_coverage:'likely_complete',experience_items:[{title:'Teacher'}],
+   education_status:'ok',education_coverage:'observed_items_only',education_text_source:'detail',
+   education_source_url:source,education_diagnostics:{url:source,content_stable:true,wait_timed_out:false,
+   loading_observed:false,rejected_rows:[],candidate_accounting:{accepted:1,total:1,rejected:0}},
+   education_items:[{school:'School',profile_url:base,education_evidence:{same_page:true,source_url:source,page_excerpt:'School'}}]};
+ const dir=mkdtempSync(join(tmpdir(),'summary-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const {summary}=await runProfileBatch({urls:[base],outputDir:dir,readProfile:async()=>receipt,onProgress:()=>{}});
+ assert.equal(summary.selected_complete_total,1);
+ const [saved]=JSON.parse(readFileSync(join(dir,'profiles.json')));
+ assert.equal(saved.collection_status,'ok');
+ assert.deepEqual(saved.homepage,receipt.homepage);
+ assert.equal(saved.experience_coverage,'likely_complete');
+ assert.equal(saved.homepage_resolution,'education_detail_verified');
+ for(const mutate of [
+  r=>r.homepage.pending.push('skills'),r=>r.homepage.scope_busy=true,r=>r.homepage.hidden=true,
+  r=>r.homepage.unparsed.push('about'),r=>r.homepage.placeholders=1,r=>r.homepage.reason='timeout',
+  r=>r.homepage.counts={education:2},r=>r.education_diagnostics.candidate_accounting.total=2,
+  r=>r.education_items[0].education_evidence.same_page=false,r=>r.education_items[0].profile_url=url('other'),
+  r=>r.education_diagnostics.url=url('other')+'details/education/',r=>r.education_diagnostics.wait_timed_out=true,
+  r=>r.education_text_source='homepage_summary',r=>r.education_diagnostics.rejected_rows.push({}),
+  r=>r.certification_detail={expected:13,cards:['one'],reason:'stable'},r=>r.collection_status='partial'
+ ]){
+   const copy=structuredClone(receipt);mutate(copy);
+   assert.equal(collectionState(copy).collection_status,'partial',String(mutate));
+ }
 });

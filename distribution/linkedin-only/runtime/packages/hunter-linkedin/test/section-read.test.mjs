@@ -160,11 +160,41 @@ test('experience waits for document commit once, stops on wrong targets and shar
  const profile='https://www.linkedin.com/in/example/',target=profile+'details/experience/';
  for(const [initial,code] of [['about:blank',null],[profile,null],['https://www.linkedin.com/login/','not_logged_in'],['https://www.linkedin.com/checkpoint/','verification_required'],[profile+'wrong','profile_identity_mismatch'],['about:blank','page_operation_timeout']]){
   let time=0,calls=0;
-  const page={goto:async()=>{calls++;time=15500;},evaluate:async()=>time<22000||code?initial:target};
+  const page={goto:async(dest,opts)=>{assert.equal(dest,target);assert.deepEqual(opts,{waitUntil:'none'});calls++;time=15500;},evaluate:async fn=>{
+    assert.equal(fn.name,'observeSection');
+    const url=time<22000||code?initial:target;
+    return {url,login:url.includes('/login/'),checkpoint:url.includes('/checkpoint/')};
+  }};
   const run=navigateExperience(page,target,profile,{now:()=>time,pause:async ms=>{time+=ms;}});
   if(code)await assert.rejects(run,{code});
   else assert.equal((await run).goto_ack_ms,15500);
   assert.equal(calls,1);
   assert.ok(code ? time===(code==='page_operation_timeout'?30000:15500) : time>=22000&&time<22500);
  }
+});
+
+test('homepage navigation can use a longer cap while page evaluations retain their cap',async()=>{
+  const page=stagePage({
+    goto:()=>new Promise(resolve=>setTimeout(()=>resolve('ready'),25)),
+    evaluate:()=>new Promise(()=>{}),
+  },{timeoutMs:5,navigationTimeoutMs:250});
+  assert.equal(await page.goto('test'),'ready');
+  await assert.rejects(page.evaluate(),{code:'page_operation_timeout'});
+});
+
+test('a longer navigation cap cannot exceed the command deadline',async()=>{
+  const page=stagePage({goto:()=>new Promise(()=>{})},
+    {timeoutMs:20,navigationTimeoutMs:200,deadlineMs:5,now:()=>0});
+  await assert.rejects(page.goto('test'),{code:'page_operation_timeout'});
+});
+
+test('education navigation owns its cap but inherits the batch deadline and terminal state',async()=>{
+ const outer=stagePage({goto:()=>new Promise(resolve=>setTimeout(resolve,25)),evaluate:()=>new Promise(()=>{})},{timeoutMs:5,navigationTimeoutMs:5});
+ const inner=stagePage(outer,{timeoutMs:500,sectionNavigation:true});
+ await inner.goto();
+ await assert.rejects(inner.evaluate(),e=>e.details.navigation===1 && e.details.budget_ms===5 && e.details.dispatched===true);
+ await assert.rejects(outer.goto(),/session stopped/);
+ const limited=stagePage(outerPage(),{deadlineMs:10,now:()=>5});
+ function outerPage(){return {goto:()=>new Promise(()=>{})};}
+ await assert.rejects(stagePage(limited,{timeoutMs:500,sectionNavigation:true}).goto(),e=>e.details.budget_ms===5);
 });

@@ -69,7 +69,7 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
     if(!login&&!verification&&!blocked&&scroller)scroller.scrollTop+=Math.max(500,scroller.clientHeight*0.85);
     return;
   }
-  const results=[],seen=new Set();
+  const results=[],seen=new Set(),resultCards=[];
   const unresolvedReferences=[];
   const identities={identified:0,visibility_limited:0,unresolved:0,cards:items.length,source:items.length?'result_cards':'link_fallback'};
   // 1 = added, 0 = valid duplicate card, -1 = link outside the profile URL contract.
@@ -97,7 +97,8 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
       continue;
     }
     const state=add(link,item.textContent||link.textContent||'',cardLines(item),cardOpenToWork(item));
-    if(state===1)results.at(-1).component_keys=keys;
+    // Keep a local node for each unique result, even across missing or duplicate links.
+    if(state===1){resultCards.push(item);results.at(-1).component_keys=keys;}
     identities[state<0?'unresolved':'identified']++;
   }
   if(!items.length){for(const link of root.querySelectorAll('a[href*="/in/"]')){
@@ -243,10 +244,10 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
     if(mains.length!==1)structure.gate='multiple_mains';
     else if(document.visibilityState!=='hidden')structure.gate='document_not_hidden';
     else if(!items.length)structure.gate='no_cards';
-    else if(items.length!==results.length)structure.gate='card_identity_count_mismatch';
+    else if(!results.length)structure.gate='no_identified_cards';
     else{
-      const lines=items.map((item,i)=>structuralLines(item,results[i]));
-      structure.gate=lines.every(Boolean)?'accepted':'card_rejected';
+      const lines=resultCards.map((item,i)=>structuralLines(item,results[i]));
+      structure.gate=items.length===results.length && lines.every(Boolean)?'accepted':'card_rejected';
       results.forEach((row,i)=>{
         if(!lines[i])return;
         row.rawLines=lines[i];row.rawName=lines[i][0];row.card_source='background_dom';
@@ -369,7 +370,7 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
     scroller:scroller===document.scrollingElement?'document':scroller?.tagName,ancestors};
   const anonymousCount=identities.visibility_limited;
   const noResults=!results.length&&/No results found|We (?:couldn.t|could not) find|没有结果|未找到.*结果/i.test(headings);
-  return {url,results,unresolved_references:unresolvedReferences,anonymous_count:anonymousCount,identity:identities,card_signature:resultCardSignature,login,verification,blocked,noResults,filter_state:filterState,pagination:{nextExists:nextExists||(!hiddenMain&&numberedNext),nextEnabled:nextEnabled||(!hiddenMain&&numberedNext),nextInViewport,ambiguous:next.length>1,selectedPage:selected.length===1?selected[0]:null},scroll:{top:scroller.scrollTop,height:scroller.clientHeight,total:scroller.scrollHeight},loading:!!root.querySelector('[aria-busy="true"],.artdeco-loader'),diagnostics:{matchedSelector,matchedItems:items.length,layout}};
+  return {url,results,unresolved_references:unresolvedReferences,anonymous_count:anonymousCount,identity:identities,card_signature:resultCardSignature,login,verification,blocked,noResults,filter_state:filterState,pagination:{nextExists:nextExists||(!hiddenMain&&numberedNext),nextEnabled:nextEnabled||(!hiddenMain&&numberedNext),nextInViewport,ambiguous:next.length>1,selectedPage:selected.length===1?selected[0]:null},scroll:{top:scroller.scrollTop,height:scroller.clientHeight,total:scroller.scrollHeight},loading:root.getAttribute?.('aria-busy')==='true'||!!root.querySelector('[aria-busy="true"],.artdeco-loader'),diagnostics:{matchedSelector,matchedItems:items.length,layout}};
 }
 
 // Run a whole bounded search in one authenticated adapter invocation. No new
@@ -423,23 +424,27 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
       }
       // Only use background rows on entry, never during scrolling.
       const eligible=initial && !previous && page===pagesRead+1;
-      const usable=eligible && !frame.loading && !frame.noResults &&
-        !frame.identity?.visibility_limited && !frame.identity?.unresolved &&
-        frame.results.length>0 && frame.results.length===layout.cards &&
-        frame.results.some(row=>row.card_source==='background_dom');
-      const signature=usable?JSON.stringify([layout.numbered_next,layout.ready,frame.pagination?.selectedPage,frame.results.map(r=>[r.profileId,r.card_source,r.rawLines])]):null;
+      const verified=frame.results.filter(row=>row.card_source==='background_dom');
+      const usable=eligible && !frame.loading && !frame.noResults && verified.length>0 &&
+        frame.results.length<=layout.cards;
+      const signature=usable?JSON.stringify([layout.cards,layout.numbered_next,layout.ready,
+        frame.pagination?.selectedPage,frame.identity,frame.card_signature,
+        frame.results.map(r=>[r.profileId,r.card_source,r.rawLines])]):null;
       if(signature!==priorDOM){priorDOM=signature;stableSince=clock();}
       sample.background_gate=!eligible?'not_initial_page':
         frame.loading?'loading':frame.noResults?'empty_signal':
-        frame.identity?.visibility_limited||frame.identity?.unresolved?'unresolved_identity':
+        !usable && (frame.identity?.visibility_limited||frame.identity?.unresolved)?'unresolved_identity':
         !usable?'structure_unavailable':clock()-stableSince<1000?'unstable':'stable';
       const remaining=waitMs-(clock()-start);
-      const allParsed=usable && layout.ready==='complete' && layout.structure?.gate==='accepted' &&
-        frame.results.every(row=>row.card_source==='background_dom');
-      const fresh=usable && frame.results.some(row=>!rowKeys(row).some(key=>seen.has(key)));
-      const enough=allParsed && new Set([...results,...frame.results].map(row=>row.profileId)).size>=limit;
+      const readyDOM=usable && layout.ready==='complete';
+      const allParsed=readyDOM && layout.structure?.gate==='accepted' &&
+        !frame.identity?.visibility_limited && !frame.identity?.unresolved && verified.length===layout.cards;
+      const newIds=new Set(verified.filter(row=>!rowKeys(row).some(key=>seen.has(key))).map(row=>row.profileId));
+      const fresh=newIds.size>0;
+      const enough=results.length+newIds.size>=limit;
       const advance=allParsed && fresh && layout.numbered_next===true && frame.pagination?.selectedPage===page;
-      const early=allParsed && fresh && (advance||enough) && clock()-stableSince>=2000;
+      const anonymousStop=anonymousPolicy==='stop' && frame.identity?.visibility_limited>0;
+      const early=readyDOM && fresh && (advance||enough||anonymousStop) && clock()-stableSince>=2000;
       if(early || (remaining<=0 && usable && clock()-stableSince>=1000)){
         if(!fresh)fail('no_new_people');
         sample.return_reason=early?'stable_background':'deadline';
@@ -449,9 +454,11 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
           break;
         }
         // Reject ambiguous cards individually, keeping the original inspected count.
-        frame.results=frame.results.filter(row=>row.card_source==='background_dom');
-        frame.identity={...frame.identity,cards:layout.cards,identified:frame.results.length,
-          unresolved:layout.cards-frame.results.length};
+        frame.results=verified;
+        // Never append unverified references to a hidden-page extraction.
+        frame.unresolved_references=[];
+        frame.identity={...frame.identity,cards:layout.cards,identified:verified.length,
+          unresolved:Math.max(0,layout.cards-verified.length-(frame.identity?.visibility_limited??0))};
         frame.background_partial=true;
         frame.pagination={nextExists:null,nextEnabled:null};
         break;
@@ -545,7 +552,8 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
           for(const key of rowKeys(row))seen.add(key);
         }
         if(frame.background_partial){
-          stop='background_dom_only';interruption={code:stop};break;
+          stop=anonymousPolicy==='stop' && cardState.visibility_limited>0?'profile_identity_unavailable':'background_dom_only';
+          interruption={code:stop};break;
         }
         cardState=identityOf(frame);
         // Unresolved cards are counted and reported, but they do not stop the page:

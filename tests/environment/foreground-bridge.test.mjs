@@ -46,7 +46,7 @@ test('missing daemon loads official module exactly once in foreground process',a
 test('real child Node hosts fixture daemon in same PID and exits on user signal',async()=>{
  const f=fixture();let child;try{
  const daemon=path.join(f.pkg,'dist/src/daemon.js');
- fs.writeFileSync(daemon,`console.log(JSON.stringify({fixture_pid:process.pid}));const timer=setInterval(()=>{},1000);process.on('SIGTERM',()=>{clearInterval(timer);process.exit(0);});`);
+ fs.writeFileSync(daemon,`const timer=setInterval(()=>{},1000);process.on('SIGTERM',()=>{clearInterval(timer);process.exit(0);});console.log(JSON.stringify({fixture_pid:process.pid}));`);
  const code=`import {runForeground} from ${JSON.stringify(new URL('foreground-bridge.mjs',root).href)};await runForeground({installation:{daemon:${JSON.stringify(daemon)}},inspect:async()=>({running:false}),report:()=>{}});`;
  child=spawn(process.execPath,['--input-type=module','--eval',code],{stdio:['ignore','pipe','pipe']});
  const output=await Promise.race([once(child.stdout,'data'),new Promise((_,reject)=>setTimeout(()=>reject(Error('fixture timeout')),3000).unref())]);

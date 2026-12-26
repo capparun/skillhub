@@ -1,4 +1,8 @@
-import {stagePage} from './lib/section-read.js';
+import {collectionState} from './lib/profile-coverage.js';
+import {captureProfilePhoto} from './lib/profile-photo.js';
+import {loadSections} from './lib/profile-loading.js';
+import {canonicalLinkedInProfileUrl} from './lib/profile-url.js';
+import {stagePage,expiredBeforeDispatch} from './lib/section-read.js';
 import {employmentTypeLabel} from './lib/profile-evidence.js';
 import {inspectFailedSession} from './lib/session-diagnostic.js';
 import {readEducation} from './lib/education-reader.js';
@@ -124,26 +128,13 @@ export function resolveCurrentEmployment(row) {
   return {source:'experience_items', status, primary:status === 'single' ? roles[0] : null, roles};
 }
 
-function collectionState(row) {
-  const missing = [];
-  const scroll = row.experience_diagnostics?.scroll;
-  const tail = scroll?.last_sample;
-  if (['not_rendered','parser_miss','not_observed','network_error'].includes(row.experience_status)
-      || row.experience_coverage === 'incomplete' || row.experience_diagnostics?.rejected_rows?.length
-      || scroll?.reason === 'scroll_state_unavailable' || tail?.busy || tail?.list_tail === 'placeholder'
-      || tail?.at_bottom === false || row.experience_status === 'partial' || row.experience_coverage === 'partial') missing.push('experience');
-  if (['not_rendered','parser_miss','not_observed','network_error'].includes(row.education_status)
-      || ['incomplete','partial'].includes(row.education_coverage) || row.education_status === 'partial' || row.education_diagnostics?.wait_timed_out
-      || row.education_diagnostics?.rejected_rows?.length) missing.push('education');
-  return {collection_status: missing.length ? 'partial' : 'ok', incomplete_sections:missing};
-}
-
 export function normalizeRow(row, expectedUrl) {
   if (!row || typeof row !== 'object') fail('malformed_profile_payload');
   const name = clean(row.name);
   if (!name) fail('profile_unreadable');
   return {
     profile_url: clean(row.profile_url) || expectedUrl,
+    homepage: row.homepage, certification_detail: row.certification_detail, skills_detail: row.skills_detail, photo: row.photo,
     collection_timing_ms: row.collection_timing_ms ?? null,
     requested_profile_url: row.requested_profile_url,
     profile_reference: row.profile_reference,
@@ -193,13 +184,17 @@ function readProfileRows(file) {
   return rows;
 }
 
-function readCheckpoint(file) {
+function readCheckpoint(file, persisted) {
   if (!fs.existsSync(file)) return new Map();
   const done = new Map();
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
       const entry = JSON.parse(line);
+      // An acknowledgement closes the interrupted operation, not its saved partial body.
+      if (entry?.status === 'failed' && entry.error === 'interrupted_unverified' &&
+          done.get(entry.profile_url) === 'partial' &&
+          persisted.get(entry.profile_url)?.collection_status === 'partial') continue;
       if (entry?.profile_url) done.set(entry.profile_url, entry.status ?? 'ok');
     } catch { /* ignore a truncated trailing line */ }
   }
@@ -207,12 +202,13 @@ function readCheckpoint(file) {
 }
 
 async function assertNoFatal(page) {
-  const state = await page.evaluate(`({url:location.href,title:document.title,warning:[...document.querySelectorAll('[role="alert"],main h1,main h2')].some(e=>e.getClientRects().length && /unusual activity|profile viewing temporarily restricted|your ability to view profiles has been temporarily restricted|异常活动|浏览档案.*受限/i.test(e.innerText))})`);
+  const state = await page.evaluate(`({visibility:document.visibilityState,url:location.href,title:document.title,warning:[...document.querySelectorAll('[role="alert"],main h1,main h2')].some(e=>e.getClientRects().length && /unusual activity|profile viewing temporarily restricted|your ability to view profiles has been temporarily restricted|异常活动|浏览档案.*受限/i.test(e.innerText))})`);
   const fatal = fatalCode(state);
   if (fatal) fail(fatal);
+  return state?.visibility;
 }
 
-// Detail reading follows the profile's own anchor pages instead of scrolling the
+// Detail reading follows the profile's own anchor pages after observing the
 // main profile: basics come from /in/<handle>/, the structured lists come from
 // /details/experience/ (bundled command) and /details/education/.
 // Preserve the original error (including frozen transport errors) for stop and lock handling.
@@ -239,6 +235,7 @@ export async function readProfileFromPage(page, url, waitSeconds, options = {}) 
       failureStages.set(error, {
         ...(snapshot ? {session_diagnostic:snapshot} : {}),
         failed_stage: failedStage,
+        ...(error.details?.portrait_stage ? {portrait_stage:error.details.portrait_stage} : {}),
         collection_timing_ms: durations,
         ...(error.details?.navigation_timings ? {navigation_timings:error.details.navigation_timings} : {}),
         ...(error.code === 'profile_identity_mismatch' && error.details?.page_identity_stage ? {
@@ -268,9 +265,9 @@ export function trackPageVisits(page, onVisit) {
 
 // Never select, focus or close the user's tab. A hidden predecessor can stall
 // the next section's first paint. Allocate a scoped lease before dispatch.
-async function createDetailPage(page) {
+async function createDetailPage(page, mode='background') {
   const {Page} = await import('@jackwener/opencli/browser/page');
-  return new Page('site:linkedin:'+randomUUID(),120,page.contextId,'background','adapter','ephemeral');
+  return new Page('site:linkedin:'+randomUUID(),120,page.contextId,mode,'adapter','ephemeral');
 }
 
 function isStaleDetailPage(error) {
@@ -289,6 +286,32 @@ async function detailPageVisibility(page) {
     }
     throw error;
   }
+}
+
+// Reserve the adapter's idle slot before allocating the profile page. This
+// keeps the candidate navigation off a recycled, potentially occluded tab.
+export async function bindBlankHome(page) {
+  if (!page.contextId || page.windowMode !== 'background' || page.surface !== 'adapter' ||
+      page.siteSession !== 'ephemeral' || typeof page.newTab !== 'function' ||
+      typeof page.setActivePage !== 'function' || page.getActivePage?.()) return null;
+  const id = await page.newTab();
+  if (typeof id !== 'string' || !id.trim()) fail('missing_homepage_target');
+  page.setActivePage(id);
+  if (page.getActivePage() !== id) fail('profile_identity_mismatch');
+  return detailPageVisibility(page);
+}
+
+// OpenCLI can reuse an inactive tab. Select only the exact temporary adapter
+// target returned by goto, never a tab index, user session or foreground window.
+export async function prepareBackgroundHome(page, state) {
+  if (state !== 'hidden' || !page.contextId || page.windowMode !== 'background' ||
+      page.surface !== 'adapter' || page.siteSession !== 'ephemeral' ||
+      typeof page.selectTab !== 'function') return null;
+  const target = page.getActivePage?.();
+  if (typeof target !== 'string' || !target.trim()) return null;
+  await page.selectTab(target);
+  if (page.getActivePage() !== target) fail('profile_identity_mismatch');
+  return detailPageVisibility(page);
 }
 
 export function createDetailPagePool(create = createDetailPage) {
@@ -312,14 +335,16 @@ export function createDetailPagePool(create = createDetailPage) {
   };
 }
 
-export async function withDetailPage(page, read, create = createDetailPage, pool, deadlineMs) {
+export async function withDetailPage(page, read, create = createDetailPage, pool, deadlineMs, isolateVisible=false) {
   const visibility = page.contextId ? await detailPageVisibility(page) : null;
   const needLease = visibility === 'stale' || (visibility === 'hidden' && page.windowMode !== 'foreground');
-  const lease = needLease
+  const freshVisible = isolateVisible && page.windowMode === 'foreground' && Boolean(page.contextId);
+  const lease = freshVisible ? {page:await create(page,'foreground'),mode:'fresh_foreground'} : needLease
     ? pool ? await pool.acquire(page) : {page: await create(page), mode: 'fresh_background'}
     : null;
   try {
-    const detail = lease ? trackPageVisits(deadlineMs ? stagePage(lease.page,{deadlineMs}) : lease.page, visitCallbacks.get(page)) : page;
+    const tracked = lease ? trackPageVisits(lease.page, visitCallbacks.get(page)) : page;
+    const detail = lease && deadlineMs ? stagePage(tracked,{deadlineMs,navigationTimeoutMs:40000}) : tracked;
     const result = await read(detail);
     try {
       await assertNoFatal(detail);
@@ -328,30 +353,127 @@ export async function withDetailPage(page, read, create = createDetailPage, pool
       if (!result?.diagnostics || !isStaleDetailPage(error)) throw error;
       result.diagnostics.page_closed_after_read = true;
     }
-    if (result?.diagnostics) result.diagnostics.session_mode = lease?.mode ?? 'reuse';
+    const mode=lease?.mode ?? 'reuse';
+    if (result?.diagnostics) result.diagnostics.session_mode = mode;
+    if (result && !Array.isArray(result) && result.trace) {
+      result.session_mode=mode;
+      result.pre_dispatch_visibility=visibility;
+    }
     return result;
   } catch (error) {
-    if (lease && pool) await pool.close().catch(() => {});
+    if (lease && pool && !freshVisible) await pool.close().catch(() => {});
     throw error;
   } finally {
-    if (lease && !pool) await lease.page.closeWindow();
+    if (lease && (!pool || freshVisible)) await lease.page.closeWindow();
   }
 }
 
-async function collectProfile(page, url, waitSeconds, { getCommand, educationWaitMs = 45000, detailPool, deadlineMs }, advance) {
+export function missingDetailRoute(profile, home, key) {
+  if (!['certifications','skills'].includes(key) || !home?.name || home.links?.[key] ||
+      home.states?.[key]==='empty_section' ||
+      !['hidden_stalled','hidden_timeout','timeout','core_ready_scroll_stalled','stable_with_unresolved_slots','education_deferred_homepage_partial','detail_routes_ready_homepage_partial'].includes(home.reason)) return null;
+  const url=new URL(profile);
+  if(url.origin!=='https://www.linkedin.com' || url.username || url.password ||
+     !canonicalLinkedInProfileUrl(profile) || !/^\/in\/[^/]+\/?$/.test(url.pathname) ||
+     /^\/in\/(me|ACo[^/]*)\/?$/i.test(url.pathname) || /[%](?:2f|5c)/i.test(url.pathname)) return null;
+  return url.origin+url.pathname.replace(/\/$/,'')+'/details/'+key+'/';
+}
+
+async function collectProfile(page, url, waitSeconds, { getCommand, adaptive, certificates, skillsDetails, portrait, isolateVisible, educationWaitMs = 45000, detailPool, deadlineMs, freshHomepage = false }, advance) {
   const timingStart = Date.now();
+  // Exclusive offsets inside basics. No extra browser calls.
+  const phases = {};
+  let previous = timingStart;
+  const mark = key => {
+    const now = Date.now();
+    phases[key] = now - previous;
+    previous = now;
+  };
   if (deadlineMs) {
     const onVisit = visitCallbacks.get(page);
-    page = stagePage(page,{deadlineMs});
+    page = stagePage(page,{deadlineMs,navigationTimeoutMs:40000});
     if (onVisit) visitCallbacks.set(page,onVisit);
   }
+  // OpenCLI creates the actual tab on navigation. Do not dispatch an
+  // evaluation against an unbound lease just to collect a diagnostic.
+  const visibility = adaptive ? {
+    after_creation: {state: freshHomepage ? 'not_materialized' : 'unobserved', ms: 0},
+  } : null;
+  if (visibility && freshHomepage) {
+    const state = await bindBlankHome(page);
+    if (state) visibility.after_creation = {state, ms: Date.now() - timingStart};
+  }
+  mark('bind');
+  const navigationStarted = previous;
   await page.goto(url);
-  await assertNoFatal(page);
+  mark('goto');
+  const visibleState = await assertNoFatal(page);
+  if (visibility) {
+    visibility.after_navigation = {state: visibleState, ms: Date.now() - timingStart};
+    const state = await prepareBackgroundHome(page, visibility.after_navigation.state);
+    if (state) visibility.after_background_selection = {state, ms: Date.now() - timingStart};
+  }
+  mark('safety_and_visibility');
   await waitForProfile(page, waitSeconds);
+  mark('readiness');
   const basics = await verifyProfileReference(page, url, await page.evaluate(buildProfileExtractionScript()));
+  mark('extract_and_verify');
   const resolvedUrl = basics.profile_url;
-  const basicsMs = Date.now() - timingStart;
+  if (adaptive) {
+    if (!url.includes('/in/ACo') && canonicalLinkedInProfileUrl(url)!==canonicalLinkedInProfileUrl(resolvedUrl)) fail('profile_identity_mismatch');
+    const requestedDetails=[...(certificates?['certifications']:[]),...(skillsDetails?['skills']:[])];
+    const home=await loadSections(page,resolvedUrl,deadlineMs,0,null,undefined,requestedDetails,true);
+    if (!home.name || clean(home.name)!==clean(basics.name)) fail('profile_identity_mismatch');
+    // SPA transitions may still expose the previous document's timings.
+    if (!(home.document_navigation?.origin_ms >= navigationStarted)) home.document_navigation = null;
+    const first = home.trace[0];
+    visibility.first_observation = {
+      state: first?.hidden === true ? 'hidden' : first?.hidden === false ? 'visible' : 'unobserved',
+      ms: first?.ms ?? null,
+      relative_to: 'homepage_observation_start',
+    };
+    Object.assign(basics,home.sections,{homepage:{...home, visibility_timeline:visibility, observed_at:new Date().toISOString()}});
 
+  }
+  mark('observation');
+  const basicsMs = previous - timingStart;
+  if (adaptive) basics.homepage.timing_ms = phases;
+  let photoMs=0;
+  if (adaptive && portrait) {
+    advance('photo');
+    const started=Date.now();
+    basics.photo=await captureProfilePhoto(page,resolvedUrl,basics.name);
+    photoMs=Date.now()-started;
+  }
+  const deferred=[];
+  let certificationMs=0;
+  let skillsMs=0;
+  for (const [key, enabled, field] of [
+    ['certifications',certificates,'certification_detail'],['skills',skillsDetails,'skills_detail'],
+  ]) {
+    if (!enabled) continue;
+    const expected=basics.homepage?.counts?.[key] ?? 0;
+    const link=basics.homepage?.links?.[key];
+    const route=missingDetailRoute(resolvedUrl,basics.homepage,key);
+    if(route)deferred.push({key,field,route,expected});
+    if (!link || new URL(link).origin!=='https://www.linkedin.com' || new URL(link).username || new URL(link).password || new URL(link).pathname.replace(/\/$/,'')!==new URL(resolvedUrl).pathname.replace(/\/$/,'')+'/details/'+key) {
+      const homepage=basics.homepage;
+      const observed=homepage?.states?.[key];
+      const reason=link?'unverified_detail_link':
+        observed==='empty_section'?'explicit_empty':
+        homepage?.reason!=='stable'?'homepage_incomplete':'detail_link_not_observed';
+      basics[field]={reason,cards:[]};
+      continue;
+    }
+    advance(key);
+    const started=Date.now();
+    basics[field]=await withDetailPage(page,async detail=>{
+      await detail.goto(link);
+      return loadSections(detail,resolvedUrl,deadlineMs,expected,key,basics.homepage?.sections?.languages);
+    },undefined,detailPool,deadlineMs,isolateVisible);
+    if (key==='certifications') certificationMs=Date.now()-started;
+    else skillsMs=Date.now()-started;
+  }
   advance('experience');
   let experienceItems = [];
   let experienceDiagnostics = null;
@@ -362,7 +484,7 @@ async function collectProfile(page, url, waitSeconds, { getCommand, educationWai
     const result = await withDetailPage(page, detail => experienceCommand.func(detail, {
       'profile-url': resolvedUrl, diagnostics: true,
       stopOnHiddenStall: detail.windowMode !== 'foreground',
-    }), undefined, detailPool, deadlineMs).catch(error => {
+    }), undefined, detailPool, deadlineMs, isolateVisible).catch(error => {
       if (error?.code === 'page_operation_timeout' && !riskReason(error)) {
         interruptedProfiles.set(error, {...basics, experience_status:'timeout', experience_coverage:'partial',
           experience_items:[], education_status:'not_observed', education_items:[]});
@@ -406,7 +528,7 @@ async function collectProfile(page, url, waitSeconds, { getCommand, educationWai
     experienceCoverage = Array.isArray(result) ? 'unknown' : result?.coverage ?? 'unknown';
   }
 
-  const experienceMs = Date.now() - timingStart - basicsMs;
+  const experienceMs = Date.now() - timingStart - basicsMs - certificationMs - skillsMs - photoMs;
   advance('education');
   const educationCommand = getCommand?.('hunter-linkedin/profile-education');
   const verified = { ...basics, experience_items:experienceItems, experience_status:experienceStatus,
@@ -416,7 +538,7 @@ async function collectProfile(page, url, waitSeconds, { getCommand, educationWai
   try {
     education = await withDetailPage(page, detail => educationCommand?.func
     ? educationCommand.func(detail, {'profile-url':resolvedUrl,diagnostics:true,'wait-ms':educationWaitMs,stopOnHiddenStall:detail.windowMode!=='foreground'})
-    : readEducation(detail,resolvedUrl,{maxWaitMs:educationWaitMs,stopOnHiddenStall:detail.windowMode!=='foreground'}), undefined, detailPool, deadlineMs);
+    : readEducation(detail,resolvedUrl,{maxWaitMs:educationWaitMs,stopOnHiddenStall:detail.windowMode!=='foreground'}), undefined, detailPool, deadlineMs, isolateVisible);
   } catch (error) {
     if (error?.code === 'page_operation_timeout' && !riskReason(error)) {
       interruptedProfiles.set(error, {...verified, education_status:'timeout', education_coverage:'partial',
@@ -432,9 +554,9 @@ async function collectProfile(page, url, waitSeconds, { getCommand, educationWai
   const detailText=education.items.map(item=>item.raw_text).filter(Boolean).join(' | ');
   const summaryText=!detailText && ['not_rendered','parser_miss'].includes(education.status)
     ? clean(basics.education) : '';
-  return {
+  const output = {
     ...verified,
-    collection_timing_ms: {basics:basicsMs, experience:experienceMs, education:Date.now()-timingStart-basicsMs-experienceMs},
+    collection_timing_ms: {basics:basicsMs, photo:photoMs, certifications:certificationMs, skills:skillsMs, experience:experienceMs, education:Date.now()-timingStart-basicsMs-experienceMs-certificationMs-skillsMs-photoMs},
     education: detailText || summaryText,
     education_text_source: detailText ? 'detail' : summaryText ? 'homepage_summary' : null,
     education_text_url: detailText ? education.source_url : summaryText ? resolvedUrl : null,
@@ -444,6 +566,24 @@ async function collectProfile(page, url, waitSeconds, { getCommand, educationWai
     education_diagnostics: education.diagnostics,
     education_items: education.items,
   };
+  // Optional routes never consume the budget for experience or education.
+  for(const {key,field,route,expected} of deferred){
+    if(deadlineMs && Date.now()>=deadlineMs)break;
+    advance(key);
+    const started=Date.now();
+    try {
+      const result=await withDetailPage(page,async detail=>{
+        await detail.goto(route);
+        return loadSections(detail,resolvedUrl,deadlineMs,expected,key,basics.homepage.sections.languages);
+      },undefined,detailPool,deadlineMs,isolateVisible);
+      output[field]={...result,expected:result.expected||null,route_source:'verified_profile_path'};
+    } catch(error) {
+      if(error?.code==='page_operation_timeout' && !riskReason(error))interruptedProfiles.set(error,output);
+      throw error;
+    }
+    output.collection_timing_ms[key]=Date.now()-started;
+  }
+  return output;
 }
 
 export async function runProfileBatch({ page, urls, outputDir, resumeFile, waitSeconds = 8, limit, readProfile, pacer = null, sleep = sleepMs, budgetMs = 0, now = Date.now, accountProfile, stateRoot, onProgress = event => process.stderr.write(JSON.stringify(event) + "\n") } = {}) {
@@ -470,9 +610,9 @@ async function runLockedBatch({page, urls, outputDir, resumeFile, waitSeconds, l
   // Append as we go so a kill, auth wall or budget stop never loses already-read bodies.
   const rowsFile = path.join(outputDir, 'profiles.jsonl');
   fs.appendFileSync(rowsFile, "");
-  const done = readCheckpoint(checkpoint);
   const persisted = new Map(readProfileRows(rowsFile).map(row => [row.requested_profile_url ?? row.profile_url, row]));
   try { for (const row of JSON.parse(fs.readFileSync(path.join(outputDir, 'profiles.json'), 'utf8'))) if (!persisted.has(row.requested_profile_url ?? row.profile_url)) persisted.set(row.requested_profile_url ?? row.profile_url, row); } catch { /* append log remains authoritative */ }
+  const done = readCheckpoint(checkpoint, persisted);
   const missingBodies = selected.filter(url => ['ok','partial'].includes(done.get(url)) && !persisted.has(url));
   // A success checkpoint without its body is not a completed read.
   for (const url of missingBodies) done.delete(url);
@@ -573,7 +713,7 @@ async function runLockedBatch({page, urls, outputDir, resumeFile, waitSeconds, l
       done.set(url, status);
       onProgress({event:'profile_completed',profile_url:url,status,incomplete_sections:row.incomplete_sections,duration_ms:Date.now()-started});
     } catch (error) {
-      const stopCodes = new Set(['page_operation_timeout', 'command_result_unknown', 'command_lost', 'result_evicted']);
+      const stopCodes = new Set(['page_operation_timeout', 'max_attempts_exhausted', 'command_result_unknown', 'command_lost', 'result_evicted']);
       let cause = error;
       const seen = new Set();
       while (cause && typeof cause === 'object' && !seen.has(cause) && !stopCodes.has(cause.code)) {
@@ -582,12 +722,16 @@ async function runLockedBatch({page, urls, outputDir, resumeFile, waitSeconds, l
       }
       const unknown = unknownExecutionReason(error);
       const code = stopCodes.has(cause?.code) ? cause.code : unknown ?? error?.code ?? 'profile_read_failed';
-      outcomeUnknown = Boolean(unknown) || stopCodes.has(code);
+      outcomeUnknown = Boolean(unknown) || (stopCodes.has(code) && !expiredBeforeDispatch(error));
       const errorMessage = String(error?.message ?? '').slice(0, 200);
-      const diagnostic = failureStages.get(error) ?? {};
+      const diagnostic = {...failureStages.get(error)};
+      if (code === 'page_operation_timeout') {
+        diagnostic.page_timeout = {stage:cause?.details?.stage, budget_ms:cause?.details?.budget_ms,
+          dispatch:expiredBeforeDispatch(error) ? 'not_sent' : 'outcome_unknown'};
+      }
       const saved = interruptedProfiles.get(error);
       let status = 'failed';
-      if (saved && ['experience','education'].includes(diagnostic.failed_stage) && code === 'page_operation_timeout') {
+      if (saved && ['experience','education','certifications','skills'].includes(diagnostic.failed_stage) && code === 'page_operation_timeout') {
         const partial = normalizeRow({...saved,collection_timing_ms:diagnostic.collection_timing_ms},url);
         validateRow(partial,url);
         fs.appendFileSync(rowsFile, JSON.stringify(partial)+'\n');
@@ -600,7 +744,7 @@ async function runLockedBatch({page, urls, outputDir, resumeFile, waitSeconds, l
       fs.appendFileSync(checkpoint, JSON.stringify({ profile_url: url, status, error: code, error_message: errorMessage, ...diagnostic, wait_ms: wait.ms, wait_kind: wait.kind, duration_ms: Date.now() - started }) + '\n');
       const risk = riskReason(error);
       if (ledger && risk) pauseReview(accountProfile,risk,stateRoot);
-      if (risk || outcomeUnknown || code === 'bind_identity_mismatch' || ['not_logged_in', 'verification_required', 'AUTH_REQUIRED', 'network_error', 'page_operation_timeout', 'command_result_unknown', 'command_lost', 'result_evicted'].includes(code) || /not logged in|authwall|checkpoint|login|AUTH_REQUIRED/i.test(error?.message ?? '')) {
+      if (risk || outcomeUnknown || code === 'profile_identity_mismatch' || code === 'bind_identity_mismatch' || ['not_logged_in', 'verification_required', 'AUTH_REQUIRED', 'network_error', 'page_operation_timeout', 'command_result_unknown', 'command_lost', 'result_evicted'].includes(code) || /not logged in|authwall|checkpoint|login|AUTH_REQUIRED/i.test(error?.message ?? '')) {
         stopped = risk ?? (code === 'profile_read_failed' ? 'not_logged_in' : code);
         break;
       }
@@ -672,9 +816,12 @@ async function runLockedBatch({page, urls, outputDir, resumeFile, waitSeconds, l
     failed_profiles: outcomes.filter(row => row.status === 'failed').map(row => row.profile_url),
     unprocessed_profiles: outcomes.filter(row => row.status === 'not_processed').map(row => row.profile_url),
     checkpoint_missing_bodies: missingBodies,
-    selected_results_total: outcomes.filter(row => row.status === 'ok').length,
+    selected_results_total: outcomes.filter(row => ['ok','partial'].includes(row.status)).length,
+    selected_complete_total: outcomes.filter(row => row.status === 'ok').length,
     requested: selected.length,
     account_activity: ledger,
+    recovery_required: Boolean(ledger?.in_flight),
+    recovery_reason: ledger?.in_flight ? stopped : null,
     pending_before_run: pending.length,
     reused_verified_urls: [...reusedUrls],
     resumed_from_checkpoint: selected.filter(url => ['ok','partial'].includes(done.get(url))
@@ -708,10 +855,10 @@ cli({
   navigateBefore: false,
   strategy: Strategy.COOKIE,
   args: [
-    { name: 'input', type: 'string', required: true, help: 'JSON 文件，字段 profile_urls[]（可选 output、resume、wait_seconds、education_wait_ms、limit）' },
+    { name: 'input', type: 'string', required: true, help: 'JSON 文件，字段 profile_urls[]（可选 output、resume、wait_seconds、education_wait_ms、certification_details、limit）' },
     { name: 'output', type: 'string', required: false, help: '结果与检查点目录；默认 ~/.hunter/channels/linkedin/profile-batch' },
     { name: 'resume', type: 'string', required: false, help: '已有检查点文件；默认输出目录下的 checkpoint.jsonl' },
-    { name: 'wait', type: 'number', required: false, help: '页面就绪硬上限秒数，默认 8；就绪后立即读取' },
+    { name: 'wait', type: 'number', required: false, help: '主页身份初检上限秒数，默认 8；就绪后立即读取' },
     { name: 'education-wait-ms', type: 'int', help: '每人教育详情导航与观察预算（1–60000 毫秒，默认 45000）' },
     { name: 'limit', type: 'number', required: false, help: '本次最多读取人数' },
     { name: 'pacing', type: 'string', required: false, help: '读取节奏：steady（稳健，默认 5–15 秒）/ conservative（45–90 秒）/ standard（15–25 秒）/ none' },
@@ -725,7 +872,7 @@ cli({
     const input = readJsonFile(file);
     const outputDir = path.resolve(args.output ?? input.output ?? path.join(process.env.HUNTER_DATA_DIR || path.join(os.homedir(), '.hunter'), 'channels', 'linkedin', 'profile-batch'));
     // Detail reading is anchor-based: main page for basics, /details/experience/ and
-    // /details/education/ for the structured lists (no main-page scrolling).
+    // /details/education/ for the structured lists (bounded homepage observation).
     const { getRegistry } = await import('@jackwener/opencli/registry');
     const waitSeconds = args.wait ?? input.wait_seconds ?? 8;
     const educationWaitMs = args['education-wait-ms'] ?? input.education_wait_ms ?? 45000;
@@ -744,10 +891,28 @@ cli({
     if (remainingMs <= 0) fail('batch_deadline_before_dispatch');
     const deadlineMs = Date.now() + remainingMs;
     const detailPool = createDetailPagePool();
-    const readProfile = async (url, onVisit) => normalizeRow(
-      await readProfileFromPage(trackPageVisits(page, onVisit), url, waitSeconds, { getCommand: name => getRegistry().get(name), educationWaitMs, detailPool, deadlineMs, inspectSession:inspectFailedSession }),
-      url,
-    );
+    const scopedBackground = page.windowMode === 'background' && page.surface === 'adapter' &&
+      page.siteSession === 'ephemeral' && typeof page.newTab === 'function';
+    const readProfile = async (url, onVisit) => {
+      const started = Date.now();
+      const isolateVisible = input.isolate_visible_details === true;
+      if (scopedBackground && !page.getActivePage?.()) await bindBlankHome(stagePage(page,{deadlineMs}));
+      const home = scopedBackground ? await createDetailPage(page) : isolateVisible && page.windowMode === 'foreground'
+        ? await createDetailPage(page,'foreground') : page;
+      const prepareMs = Date.now() - started;
+      let row;
+      try {
+        row = normalizeRow(
+          await readProfileFromPage(trackPageVisits(home, onVisit), url, waitSeconds, { adaptive:true, freshHomepage:home !== page, certificates:input.certification_details === true, skillsDetails:input.skills_details === true, portrait:input.profile_photo === true, isolateVisible, getCommand: name => getRegistry().get(name), educationWaitMs, detailPool, deadlineMs, inspectSession:inspectFailedSession }),
+          url,
+        );
+      } finally {
+        const cleanupStart = Date.now();
+        if (home !== page) await home.closeWindow();
+        if (row?.homepage) row.homepage.window_timing_ms = {prepare:prepareMs,cleanup:Date.now()-cleanupStart};
+      }
+      return row;
+    };
     try {
       const result = await runProfileBatch({
         page,

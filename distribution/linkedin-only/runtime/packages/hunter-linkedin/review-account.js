@@ -30,17 +30,25 @@ export function assertInterruptedProcessStopped(activity, {hostname = os.hostnam
   }
 }
 
-export function inspectSessions(context) {
-  const result = spawnSync(process.execPath, sessionListArgs(context, false),
-    {encoding:'utf8', timeout:10000, maxBuffer:1024*1024});
-  if (result.status !== 0 || result.error) throw Error('recovery_session_status_unavailable');
-  try {
-    const envelope = JSON.parse(result.stdout);
-    if (!envelope.ok) throw Error('failed');
-    assertRecoverySessionsIdle(envelope.data, context);
-  } catch (error) {
+export function inspectSessions(context, run = spawnSync) {
+  // Windows may spend more than 10s loading the CLI alone. Never retry an unknown result.
+  const timeout = 45000;
+  const start = Date.now();
+  const result = run(process.execPath, sessionListArgs(context, false),
+    {encoding:'utf8', timeout, windowsHide:true, maxBuffer:1024*1024});
+  const fail = reason => {
+    throw Error(`recovery_session_status_unavailable: ${reason} elapsed_ms=${Date.now()-start} timeout_ms=${timeout}`);
+  };
+  if (result.error?.code === 'ETIMEDOUT') fail('timeout');
+  if (result.error) fail('spawn_failed');
+  if (result.status !== 0) fail(`child_exit=${result.status}`);
+  let envelope;
+  try { envelope = JSON.parse(result.stdout); } catch { fail('invalid_json'); }
+  if (envelope?.ok !== true) fail('command_failed');
+  try { assertRecoverySessionsIdle(envelope.data, context); }
+  catch (error) {
     if (error.message === 'recovery_session_busy') throw error;
-    throw Error('recovery_session_status_unavailable');
+    fail('unverified_session');
   }
 }
 

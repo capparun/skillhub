@@ -4,7 +4,7 @@ import {readEducation} from '../lib/education-reader.js';
 const url='https://www.linkedin.com/in/sample/';
 function fixture({readyAt=0,empty=false,parserMiss=false,wrong=false}={}){
  let time=0,navigations=0;
- const page={goto:async()=>navigations++,evaluate:async script=>{
+ const page={goto:async(dest,opts)=>{assert.equal(dest,url+'details/education/');assert.deepEqual(opts,{waitUntil:'none'});navigations++;},evaluate:async script=>{
    if(String(script).includes('education_rows'))return {education_rows:time>=readyAt&&!empty&&!parserMiss?[{school:'Example University',degree:'Bachelor of Education',raw_text:'Example University | Bachelor of Education'}]:[],heading_found:time>=readyAt,section_text:parserMiss?'Visible school':''};
    return {url:wrong?'https://www.linkedin.com/login/':url+'details/education/',login:wrong,heading_found:time>=readyAt,candidate_count:parserMiss?1:0,empty_observed:empty&&time>=readyAt};
  }};

@@ -16,23 +16,42 @@ export function sectionOutput(result, structured = false) {
   throw Object.assign(new Error(`${result.status}: section extraction; request --diagnostics true for observation details`),
     {code: result.status, exitCode:75, details:result.diagnostics});
 }
-export function stagePage(page, {timeoutMs=20000,deadlineMs=Infinity,now=Date.now} = {}) {
+// Nested readers share one transport timer and one terminal state per operation.
+const scopes = new WeakMap();
+const notSent = new WeakSet();
+export const expiredBeforeDispatch = error => notSent.has(error);
+
+export function stagePage(page, {sectionNavigation=false,timeoutMs=20000,navigationTimeoutMs=timeoutMs,deadlineMs=Infinity,now=Date.now} = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new RangeError('timeoutMs must be a positive finite number');
-  let navigation = 0;
-  let timedOut = false;
-  return new Proxy(page, {get(target,key) {
+  if (!Number.isFinite(navigationTimeoutMs) || navigationTimeoutMs <= 0) throw new RangeError('navigationTimeoutMs must be a positive finite number');
+  const parent = scopes.get(page);
+  const targetPage = parent?.targetPage ?? page;
+  const state = parent?.state ?? {navigation:0,timedOut:false,active:0};
+  const remainingMs = () => Math.min(deadlineMs-now(),parent?.remainingMs() ?? Infinity);
+  timeoutMs = Math.min(timeoutMs,parent?.timeoutMs ?? Infinity);
+  if (!sectionNavigation) navigationTimeoutMs = Math.min(navigationTimeoutMs,parent?.navigationTimeoutMs ?? Infinity);
+  const proxy = new Proxy(targetPage, {get(target,key) {
     const original=target[key];
-    if (!['goto','wait','evaluate'].includes(key) || typeof original !== 'function') return typeof original === 'function' ? original.bind(target) : original;
+    if (!['goto','wait','evaluate','selectTab','newTab'].includes(key) || typeof original !== 'function') return typeof original === 'function' ? original.bind(target) : original;
     return async (...args) => {
-      if(timedOut) throw Object.assign(new Error('Page session stopped after operation timeout'),{code:'page_operation_timeout',exitCode:75});
-      const remaining=Math.min(timeoutMs,deadlineMs-now());
-      if(remaining<=0){timedOut=true;throw Object.assign(new Error('page_operation_timeout: total budget exhausted'),{code:'page_operation_timeout',exitCode:75,details:{stage:key,navigation}});}
-      if(key==='goto') navigation++;
+      if(state.timedOut) throw Object.assign(new Error('Page session stopped after operation timeout'),{code:'page_operation_timeout',exitCode:75});
+      const remaining=Math.min(key === 'goto' ? navigationTimeoutMs : timeoutMs,remainingMs());
+      if(remaining<=0){
+        state.timedOut=true;
+        const error=Object.assign(new Error('page_operation_timeout: total budget exhausted'),{
+          code:'page_operation_timeout',exitCode:75,details:{stage:key,navigation:state.navigation,dispatched:false,budget_ms:0}
+        });
+        if (!state.active) notSent.add(error);
+        throw error;
+      }
+      state.active++;
+      if(key==='goto') state.navigation++;
+      const {navigation}=state;
       const stage=`${key}; navigation=${navigation}`;
       let timer;
       try {
         return await Promise.race([Promise.resolve().then(()=>original.apply(target,args)),new Promise((_,reject)=>{
-          timer=setTimeout(()=>{timedOut=true;reject(Object.assign(new Error(`page_operation_timeout: ${stage}`),{code:'page_operation_timeout',exitCode:75}));},remaining);
+          timer=setTimeout(()=>{state.timedOut=true;reject(Object.assign(new Error(`page_operation_timeout: ${stage}`),{code:'page_operation_timeout',exitCode:75}));},remaining);
         })]);
       } catch(thrown) {
         // Do not mutate errors supplied by the transport (they may be frozen).
@@ -43,14 +62,17 @@ export function stagePage(page, {timeoutMs=20000,deadlineMs=Infinity,now=Date.no
         // A transport deadline is terminal too; the local timer is not the only source.
         // A short heading wait timeout remains recoverable for same-page observation.
         if (error.code === 'page_operation_timeout' || (key !== 'wait' && /timeout|timed out/i.test(error.message))) {
-          timedOut = true;
+          state.timedOut = true;
+          Object.assign(error.details,{dispatched:true,budget_ms:remaining});
           if (!error.code) error.code = 'page_operation_timeout';
           if (!Number.isInteger(error.exitCode)) error.exitCode = 75;
         }
         throw error;
-      } finally {clearTimeout(timer);}
+      } finally {state.active--;clearTimeout(timer);}
     };
   }});
+  scopes.set(proxy,{targetPage,state,remainingMs,timeoutMs,navigationTimeoutMs});
+  return proxy;
 }
 export function observeSection() {
   const main=document.querySelector('[aria-label="Primary content"]') || document.querySelector('main');
@@ -483,17 +505,19 @@ export async function navigateExperience(page, target, profile, {timeoutMs=30000
   let observations = 0;
   try {
     // The caller checks the committed URL and observes the live list through its scroll budget.
-    await bounded.goto(target, {settleMs: 250});
+    await bounded.goto(target, {waitUntil:'none'});
     gotoMs = now()-start;
     const clean = url => url.split(/[?#]/)[0].replace(/\/$/,'');
     while (true) {
-      const url = unwrapSection(await bounded.evaluate(() => location.href));
+      const obs = unwrapSection(await bounded.evaluate(observeSection));
+      const url = obs?.url;
       observations++;
       if (typeof url !== 'string') throw Object.assign(Error('invalid_section_payload'),{code:'invalid_section_payload',exitCode:75});
-      const path = new URL(url).pathname;
-      const obs = {url,checkpoint:/^\/checkpoint/.test(path),login:/^\/(login|authwall)/.test(path)};
-      if (clean(url) === clean(target)) return {goto_ack_ms:gotoMs,document_checks:observations};
-      if (url !== 'about:blank' && clean(url) !== clean(profile)) assertSectionPage(obs,target);
+      if (clean(url) === clean(target) || obs.login || obs.checkpoint ||
+          (url !== 'about:blank' && clean(url) !== clean(profile))) {
+        assertSectionPage(obs,target);
+        return {goto_ack_ms:gotoMs,document_checks:observations,readiness:obs};
+      }
       await pause(Math.min(400,Math.max(0,start+timeoutMs-now())));
     }
   } catch (error) {

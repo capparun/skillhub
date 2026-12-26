@@ -5,20 +5,43 @@ export function validateIdentityTarget(value){
  if(url.origin!=='https://www.linkedin.com'||url.username||url.password||url.search||url.hash||!/^\/(?:in\/[^/?#]+\/|company\/[^/?#]+\/|search\/results\/people\/|messaging\/)$/.test(url.pathname))fail('invalid_identity_target');
  return url.href;
 }
-export async function probeIdentity(page,target){
+export async function probeIdentity(page,target,{budgetMs=90000,progress=false,now=()=>performance.now()}={}){
  const enabled=process.env.HUNTER_IDENTITY_TIMING==='1';
  const timings={};
- const started=performance.now();
+ const started=now();
+ const elapsed=()=>Math.round(now()-started);
+ let stageName, completed=false;
  const measure=async(stage,run)=>{
-  if(!enabled)return run();
-  const before=performance.now();
-  try{return await run();}
-  finally{timings[stage]=Math.round(performance.now()-before);}
+  const remaining=Math.min(budgetMs-elapsed(),stage==="navigation_ms"?60000:Infinity);
+  if(remaining<=0)fail('identity_budget_exhausted');
+  stageName=stage;
+  // Persist the stage before dispatch: OpenCLI may exit before finally runs.
+  if(progress)console.error(JSON.stringify({event:'identity_stage',stage,elapsed_ms:elapsed(),remaining_ms:remaining}));
+  const before=now();
+  // OpenCLI goto does not enforce a timeout option. Stop dispatching on
+  // expiry; a local timer cannot establish that the browser stopped.
+  let timer;
+  const expired=()=>Object.assign(Error('command_result_unknown: identity deadline '+stage),
+    {code:'command_result_unknown',exitCode:75,recovery:{execution_state:'unknown',retry_allowed:false}});
+  try{
+   const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(expired()),remaining);});
+   const value=await Promise.race([run(),deadline]);
+   if(now()-before>=remaining)throw expired();
+   return value;
+  }finally{
+   clearTimeout(timer);
+   timings[stage]=Math.round(now()-before);
+   if(stage==='navigation_ms')timings.navigation_and_settle_ms=timings[stage];
+
+  }
  };
  try{
-  return await readIdentity(page,target,measure,enabled ? timings : null);
+  const identity=await readIdentity(page,target,measure,enabled ? timings : null);
+  if(elapsed()>=budgetMs)fail('identity_budget_exhausted');
+  completed=true;
+  return identity;
  }finally{
-  if(enabled)console.error(JSON.stringify({event:'identity_timing',...timings,elapsed_ms:Math.round(performance.now()-started)}));
+  if(enabled||progress)console.error(JSON.stringify({event:'identity_timing',...timings,elapsed_ms:elapsed(),last_stage:stageName,completed}));
  }
 }
 async function readIdentity(page,target,measure,timings){
@@ -26,10 +49,12 @@ async function readIdentity(page,target,measure,timings){
  const cookies=await measure('cookies_ms',()=>page.getCookies({url:'https://www.linkedin.com'}));
  if(!cookies.some(c=>c.name==='li_at'&&c.value))fail('not_logged_in');
  const current=await measure('context_ms',()=>page.evaluate('({origin:location.origin,path:location.pathname})'));
- if(current?.origin!=='https://www.linkedin.com')await measure('navigation_and_settle_ms',()=>page.goto(target,{waitUntil:'domcontentloaded',timeout:60000}));
- else if(/^\/(login|checkpoint|authwall)(\/|$)/.test(current.path))fail('login_required');
+ if(current?.origin!=='https://www.linkedin.com'){
+  await measure('navigation_ms',()=>page.goto(target,{waitUntil:'none'}));
+ }else if(/^\/(login|checkpoint|authwall)(\/|$)/.test(current.path))fail('login_required');
  const result=await measure('identity_request_ms',()=>page.evaluate(`(async()=>{
-  if(location.origin!=='https://www.linkedin.com'||/^\\/(login|checkpoint|authwall)(\\/|$)/.test(location.pathname))return {error:'login_required'};
+  if(location.origin!=='https://www.linkedin.com')return {error:'identity_document_unconfirmed'};
+  if(/^\\/(login|checkpoint|authwall)(\\/|$)/.test(location.pathname))return {error:'login_required'};
   const cookie=(document.cookie.split('; ').find(c=>c.startsWith('JSESSIONID='))||'').slice('JSESSIONID='.length);
   const csrf=cookie.replace(/^"|"$/g,'');if(!csrf)return {error:'not_logged_in'};
   const timed=${Boolean(timings)};
@@ -50,9 +75,15 @@ async function readIdentity(page,target,measure,timings){
  if(result?.error)fail(result.error);
  if(result?.logged_in!==true||!result.public_id||!result.name)fail('identity_unconfirmed');
  if(timings && result.phases){
+  // Residual includes scheduling and serialization, not just transport.
   for(const key of ['headers_ms','body_ms','parse_ms']){
    const ms=result.phases[key];
    if(Number.isSafeInteger(ms)&&ms>=0)timings[key]=ms;
+  }
+  const inside=timings.headers_ms+timings.body_ms+timings.parse_ms;
+  if(Number.isSafeInteger(inside)){
+   timings.browser_fetch_parse_ms=inside;
+   timings.identity_other_ms=Math.max(0,timings.identity_request_ms-inside);
   }
  }
  return {logged_in:true,public_id:result.public_id,name:result.name};

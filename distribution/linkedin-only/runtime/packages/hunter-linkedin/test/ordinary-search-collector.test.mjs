@@ -715,3 +715,63 @@ test('non-nav page strip with aria-current=true requires sequential labeled cont
   buttons[1].closest=s=>s.includes('carousel')?group:null;assert.equal(canAdvance(2),false);
  }
 });
+
+// Reconstruct the 2.1.85 Windows counts, not the unavailable original DOM.
+async function hiddenMixed({anonymous=false,duplicate=false,busy=false}={}){
+ const {runInNewContext}=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const body={scrollTop:0,clientHeight:0,scrollHeight:0};
+ const cards=Array.from({length:10},(_,i)=>{
+  const id=duplicate&&i===4?1:i;
+  const link=[1,4,8].includes(i)?{href:row(id).profileUrl}:null;
+  const textContent=link?'Name '+i+' • 2nd':anonymous&&i===0?'LinkedIn Member':'Pending';
+  const fields=[textContent,'Role '+i,'City '+i].map((textContent,j)=>({textContent,closest:()=>null,querySelector:s=>j===0&&s.startsWith('a[')?link:null}));
+  return {textContent,innerText:textContent,getClientRects:()=>[],getAttribute:()=> 'SearchResultssnippet_ACoXYZ'+i,
+   querySelector:s=>s.startsWith('a[')?link:null,querySelectorAll:s=>s==='p'?fields:s.startsWith('a[')&&link?[link]:[]};
+ });
+ const list={querySelectorAll:()=>cards};
+ const root={...body,tagName:'MAIN',getAttribute:k=>k==='aria-busy'?String(busy):null,getClientRects:()=>[],querySelector:()=>null,querySelectorAll:s=>s==='[role="list"]'?[list]:[]};
+ const document={readyState:'complete',visibilityState:'hidden',querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:[],scrollingElement:body};
+ return structuredClone(runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:750,getComputedStyle:()=>({display:'none'})}));
+}
+test('hidden 10 cards, 3 links: bind by card and stop early with partial evidence',async()=>{
+ const frame=await hiddenMixed(),f=fixture([]);
+ const r=await collectOrdinarySearch({...f.config,limit:3,read:async()=>frame});
+ assert.deepEqual(r.results.map(x=>[x.profileId,...x.rawLines]),[1,4,8].map(i=>[String(i),'Name '+i+' • 2nd','Role '+i,'City '+i]));
+ assert.equal(r.identity_summary.unresolved_cards,7);
+ assert.equal(r.completeness,'partial');assert.equal(r.resume,null);assert.equal(r.timing.readiness_ms,2000);
+ assert.equal(f.calls.navigate.length,0);
+});
+test('hidden anonymous stop never turns into page advance or an anonymous profile',async()=>{
+ const frame=await hiddenMixed({anonymous:true}),f=fixture([]);
+ const r=await collectOrdinarySearch({...f.config,limit:3,read:async()=>frame});
+ assert.equal(r.stop_reason,'profile_identity_unavailable');assert.equal(r.identity_summary.visibility_limited_cards,1);
+ assert.equal(r.resume,null);assert.equal(f.calls.navigate.length,0);assert.equal(r.results.length,3);
+});
+test('duplicate link cannot shift later hidden card evidence',async()=>{
+ const frame=await hiddenMixed({duplicate:true});
+ assert.deepEqual(frame.results.map(x=>x.rawLines[1]),['Role 1','Role 8']);
+});
+test('mixed hidden cards wait through loading and restart stability on content changes',async()=>{
+ const frame=await hiddenMixed(),f=fixture([]);
+ const r=await collectOrdinarySearch({...f.config,limit:3,read:async()=>{
+  const next=structuredClone(frame);
+  next.loading=f.config.clock()<3000;
+  if(f.config.clock()<4500)next.results[1].rawLines[1]='Temporary';
+  return next;
+ }});
+ assert.equal(r.timing.readiness_ms,6500);assert.equal(r.results[1].rawLines[1],'Role 4');
+});
+test('mixed hidden cards cannot override an identity or platform gate',async()=>{
+ const frame=await hiddenMixed();
+ for(const [override,code] of [[{verification:true},'verification_required'],[{login:true},'not_logged_in'],[{blocked:true},'search_restricted'],[{url:url.replace('engineer','changed')},'query_changed']]){
+  await assert.rejects(collectOrdinarySearch({...fixture([]).config,limit:3,read:async()=>({...frame,...override})}),{code});
+ }
+});
+
+test('loading on main itself blocks early hidden extraction until cleared',async()=>{
+ const busy=await hiddenMixed({busy:true}),ready=await hiddenMixed(),f=fixture([]);
+ assert.equal(busy.loading,true);assert.equal(ready.loading,false);
+ const r=await collectOrdinarySearch({...f.config,limit:3,read:async()=>f.config.clock()<3000?busy:ready});
+ assert.equal(r.timing.readiness_ms,5000);
+});

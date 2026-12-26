@@ -1,5 +1,6 @@
 name: LinkedIn archive
 on:
+  workflow_call:
   push:
     branches: [codex/linkedin-dev, 'codex/linkedin-*-release']
     tags: ['soho-sourcing-v*']

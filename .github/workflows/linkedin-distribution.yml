@@ -17,8 +17,19 @@ on:
       - 'scripts/test-compare-linkedin-scripts.py'
       - 'package.json'
   workflow_dispatch:
+    inputs:
+      archive_only:
+        type: boolean
+        default: false
+        description: Verify LinkedIn archive without Windows upgrade
 jobs:
+  archive:
+    if: github.event_name == 'workflow_dispatch' && inputs.archive_only
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linkedin-archive.yml
   windows-upgrade:
+    if: github.event_name != 'workflow_dispatch' || !inputs.archive_only
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

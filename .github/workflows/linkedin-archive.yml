@@ -1,0 +1,53 @@
+name: LinkedIn archive
+on:
+  push:
+    branches: [codex/linkedin-dev, 'codex/linkedin-*-release']
+    tags: ['soho-sourcing-v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/*linkedin*
+            /scripts/lib/linkedin*
+            /tests/environment/release-acceptance.test.mjs
+            /tests/linkedin-pages.test.mjs
+            /src/app/skills/linkedin/
+            /website-linkedin/
+            /distribution/linkedin-only/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify baseline and release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=8cddff99a5462241242bf87566c69328a5c5f1e2
+          test "$(git rev-parse 'refs/tags/soho-sourcing-v2.1.87^{commit}')" = "$base"
+          git merge-base --is-ancestor "$base" HEAD
+          case "$GITHUB_REF" in
+            refs/heads/codex/linkedin-dev)
+              python3 scripts/verify-linkedin-archive.py 2.1.87 --remote
+              ;;
+            refs/heads/codex/linkedin-*-release)
+              version=${GITHUB_REF_NAME#codex/linkedin-}
+              python3 scripts/verify-linkedin-archive.py "${version%-release}" --ref HEAD
+              ;;
+            refs/tags/soho-sourcing-v*)
+              python3 scripts/verify-linkedin-archive.py "${GITHUB_REF_NAME#soho-sourcing-v}" --ref HEAD --remote
+              ;;
+            *) exit 1 ;;
+          esac
+      - name: Check release rules and pages
+        run: node --test tests/environment/release-acceptance.test.mjs tests/linkedin-pages.test.mjs

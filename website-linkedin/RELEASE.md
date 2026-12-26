@@ -10,3 +10,8 @@
 - 发布前从上一份独立 LinkedIn 标签建立 codex/linkedin-VERSION-release。只选本产品文件，逐项审查差异及包内容，排除账号、候选人、日志、凭据、本机路径、备份和其他产品。禁止全目录暂存。
 - 在 public/download 放同一验收包及 stable 清单，在 docs/releases/linkedin-VERSION.md 记录 SHA-256、范围、异常、回退依据。验收操作事故与业务干预分别统计。运行 python3 scripts/verify-linkedin-archive.py "$VERSION" --ref "$COMMIT"。重建不一致即停止。
 - 公网复核通过后，在该提交创建附注标签 soho-sourcing-vVERSION，注明哈希。原子推送独立分支及标签，禁止覆盖已有标签。执行 python3 scripts/verify-linkedin-archive.py "$VERSION" --remote，保留输出。失败时标记归档未完成，不重复切换线上版本。
+
+## LinkedIn 开发与 CI
+
+从 codex/linkedin-dev 开发，保留 soho-sourcing-v2.1.87 为祖先。产品源码在 distribution/linkedin-only，镜像由 scripts/sync-linkedin-skills.mjs 生成。在独立工作树操作，不从共享项目当前 HEAD 发布。
+开发分支推送会重验 2.1.87 基线及当前发布规则和页面。正式发布前先推送 codex/linkedin-VERSION-release 分支，等待 LinkedIn archive 成功，再切换官网。公网复核后按上文原子推送同一提交的分支与附注标签，等待标签的远端核验成功后才能报告归档完成。新版本须继承本工作流。不得移动历史标签。

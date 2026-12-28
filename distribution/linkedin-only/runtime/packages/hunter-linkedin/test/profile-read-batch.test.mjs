@@ -615,7 +615,7 @@ test('education timeout checkpoints the verified basics and roles and stops',asy
  const page=fakePage();
  const readProfile=target=>readProfileFromPage(page,target,0,{getCommand:name=>({func:async()=>{
   if(name.endsWith('education'))throw Object.freeze(Object.assign(Error('goto'),{code:'page_operation_timeout',details:{timeout_stage:'extract',last_verified_items:[{school:'Sample'}]}}));
-  return {status:'likely_complete',coverage:'likely_complete',items:[{title:'Teacher',company:'College'}]};
+  return {status:'likely_complete',coverage:'likely_complete',items:[{title:'Teacher',company:'College',start_date:'2020',end_date:'Present',evidence_lines:['College','2020 – Present']}]};
  }})});
  const {summary,rows}=await runProfileBatch({urls:[url('a'),url('b')],outputDir,readProfile,onProgress:()=>{}});
  assert.equal(summary.stopped,'page_operation_timeout');

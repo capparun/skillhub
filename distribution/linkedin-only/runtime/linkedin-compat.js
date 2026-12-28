@@ -1,3 +1,4 @@
+import {reconcileRoles} from './packages/hunter-linkedin/lib/experience-delivery.js';
 import {canonicalLinkedInProfileUrl} from './packages/hunter-linkedin/lib/profile-url.js';
 import {loadSections} from './packages/hunter-linkedin/lib/profile-loading.js';
 import {unwrapSection, navigateExperience, stagePage, sectionResult, sectionOutput, observeSection, assertSectionPage, readUndatedExperience, readExperienceCards, reconcileExperienceFrames, mergeExperienceCards, partitionExperienceRows, recoverExperienceLocations} from './packages/hunter-linkedin/lib/section-read.js';
@@ -615,7 +616,7 @@ export async function installLinkedInCompatibility(packageRoot) {
     const partition = partitionExperienceRows(combined, detailPage.text);
     const frames = reconcileExperienceFrames(firstFrame,lastFrame,partition.items,resolved);
     scroll.frame_check = frames.diagnostic;
-    const rows = frames.items.map(row=>({...experience.__test__.normalizeExperience(row),...(row.observed_before_scroll?{observed_before_scroll:true}:{}),...(row.source_card_id?{source_card_id:row.source_card_id}: {}),...(row.date_status?{date_status:row.date_status}: {}),...(row.evidence_header?{evidence_header:row.evidence_header,evidence_lines:row.evidence_lines}: {}),...(row.group_evidence?{group_evidence:row.group_evidence}: {})}));
+    const rows = reconcileRoles(frames.items.map(row=>({...experience.__test__.normalizeExperience(row),...(row.observed_before_scroll?{observed_before_scroll:true}:{}),...(row.source_card_id?{source_card_id:row.source_card_id}: {}),...(row.date_status?{date_status:row.date_status}: {}),...(row.evidence_header?{evidence_header:row.evidence_header,evidence_lines:row.evidence_lines}: {}),...(row.group_evidence?{group_evidence:row.group_evidence}: {})})));
     const observation={...shared.unwrapEvaluateResult(await page.evaluate(observeSection)),rejected_rows:partition.rejected,ignored_inline_dates:partition.ignoredInlineDates,recovered_rows:combined.filter(row=>row.recovered_from).map(row=>({original:row.recovered_from,title:row.title,company:row.company,date_range:row.date_range,evidence_header:row.evidence_header}))};
     observation.scroll = {...scroll, full_observation:fullObservation};
     assertSectionPage(observation,details);

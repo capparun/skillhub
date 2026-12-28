@@ -15,7 +15,7 @@ test('explicit empty, unobserved section, incomplete counted skills and photo ar
  assert.equal(value.sections.find(x=>x.key==='Experience').status,'empty');
  assert.equal(value.sections.find(x=>x.key==='Education').status,'partial');
  assert.equal(value.sections.find(x=>x.key==='Skills').total,3);
- assert.deepEqual(value.photo,{status:'unavailable'});
+ assert.equal(value.photo.status,'unavailable');
  assert.throws(()=>toCandidateProfile({...row,profile_url:url+'other'}),/identity_unverified/);
 });
 test('repeat local export keeps identical bytes and manifest hashes', t=>{
@@ -96,4 +96,22 @@ test('pinned OpenCLI command sources match the runtime dependency',()=>{
  const sources=contracts.map(c=>c.source).filter(s=>s?.startsWith('@jackwener/opencli@'));
  assert.ok(sources.length>0);
  for(const source of sources)assert.ok(source.startsWith('@jackwener/opencli@'+version+'/'),source);
+});
+
+test('one month role and undated fallback of exactly the same card are delivered once',()=>{
+ const raw_text='Teacher School Dec 2013 · 1 mo City', base={company:'School',title:'Teacher',raw_text};
+ const s=toCandidateProfile({...row,experience_items:[{...base,source_card_id:'card',date_status:'not_listed'},
+ {...base,start_date:'Dec 2013',date_range:'Dec 2013',evidence_lines:['Teacher','School','Dec 2013 · 1 mo','City']}]}).sections.find(x=>x.key==='Experience');
+ assert.equal(s.items.length,1);
+ assert.deepEqual(s.items[0].end,{year:2013,month:12});
+ assert.equal(s.items[0].current,false);
+});
+test('a lone month without duration retains known fields and flags the missing end',()=>{
+ const s=toCandidateProfile({...row,experience_diagnostics:{rejected_rows:[]},experience_items:[{company:'School',title:'Teacher',start_date:'Jun 2026',date_range:'Jun 2026',evidence_lines:['Teacher','School','Jun 2026']}]}).sections.find(x=>x.key==='Experience');
+ assert.equal(s.status,'partial');assert.equal(s.items[0].title,'Teacher');assert.deepEqual(s.items[0].start,{year:2026,month:6});
+ assert.equal(s.items[0].current,undefined);assert.equal(s.coverage.unstructuredCount,1);
+});
+test('portrait unavailable reasons are retained without leaking bytes',()=>{
+ assert.equal(toCandidateProfile(row).photo.reason,'not_requested');
+ assert.deepEqual(toCandidateProfile({...row,photo:{profile_url:url+'x',verified:true,dataUrl:'private'}}).photo,{status:'unavailable',reason:'identity_unverified'});
 });

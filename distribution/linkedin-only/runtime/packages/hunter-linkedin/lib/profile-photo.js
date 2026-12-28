@@ -10,7 +10,7 @@ export function inspectPortrait(expected, name, reveal) {
   if(!normalize(heading?.innerText))return {unavailable:true,reason:'portrait_heading_unobserved'};
   if(normalize(heading.innerText)!==normalize(name))return {wrongPage:true,reason:'portrait_name_mismatch'};
   const card=heading.closest('section,[data-view-name="profile-top-card"],.pv-top-card');
-  if(!card) return null;
+  if(!card)return {unavailable:true,reason:'top_card_missing'};
   const selector='[componentkey="topcard-logo-image-referencekey"],.pv-top-card-profile-picture__image,.pv-top-card-profile-picture__container,[data-view-name="profile-top-card-profile-photo"]';
   const owner=normalize(name);
   const candidates=[...card.querySelectorAll('img')].filter(img=>{
@@ -23,6 +23,12 @@ export function inspectPortrait(expected, name, reveal) {
     const target=decodeURIComponent(link.pathname).replace(/\/$/,'').toLowerCase();
     return target===expected || target.startsWith(expected+'/') || (target==='' && !!control);
   });
+  if(!candidates.length)return {unavailable:true,reason:'no_portrait_observed'};
+  // Lazy portraits may never start loading while the top card is off-screen.
+  if(reveal && candidates.length===1 && !candidates[0].naturalWidth &&
+      !/ghost[-_]person/.test(candidates[0].className)){
+    candidates[0].scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+  }
   const real=candidates.filter(img=>{
     if(!img.complete || !img.naturalWidth || !img.getClientRects().length)return false;
     const src=new URL(img.currentSrc || img.src,location.href);
@@ -30,7 +36,7 @@ export function inspectPortrait(expected, name, reveal) {
   });
   if(real.length!==1){
     if(!real.length && candidates.some(img=>img.closest(selector) && /ghost[-_]person/.test(img.className)))return {defaultPhoto:true};
-    return null;
+    return {unavailable:true,reason:candidates.some(img=>!img.complete||!img.naturalWidth)?'image_not_loaded':'identity_unverified'};
   }
   const img=real[0];
   if(reveal)img.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
@@ -73,7 +79,7 @@ export async function captureProfilePhoto(page,url,name) {
   if(!identity)return {status:'unavailable'};
   const path=identity.slice('linkedin.com'.length);
   const unavailable={status:'unavailable',profile_url:url};
-  if(typeof page.screenshot!=='function')return unavailable;
+  if(typeof page.screenshot!=='function')return {...unavailable,reason:'screenshot_unsupported'};
   const inspect=reveal=>page.evaluate(inspectPortrait,path,name,reveal);
   const check=state=>{
     if(state?.wrongPage)throw Object.assign(Error(state.reason ?? 'Portrait identity changed'),{code:'profile_identity_mismatch'});
@@ -87,16 +93,23 @@ export async function captureProfilePhoto(page,url,name) {
       throw enriched;
     }
   }
-  const before=await step('locate',()=>inspect(true));
+  let before=await step('locate',()=>inspect(true));
   check(before);
+  for(const ms of [250,500]){
+    if(before?.reason!=='image_not_loaded')break;
+    await new Promise(resolve=>setTimeout(resolve,ms));
+    before=await step('locate',()=>inspect(false));
+    check(before);
+  }
   if(before?.defaultPhoto)return {status:'default_photo',profile_url:url};
-  if(!before || before.unavailable)return unavailable;
+  if(!before || before.unavailable)return {...unavailable,reason:before?.reason||'portrait_not_visible'};
   // A compact screenshot bounds the local decoding cost.
   const screenshot=await step('capture',()=>page.screenshot({format:'jpeg',quality:65}));
   const after=await step('recheck',()=>inspect(false));
   check(after);
-  if(!after || JSON.stringify(before)!==JSON.stringify(after) || typeof screenshot!=='string' || screenshot.length>750000)return unavailable;
-  const dataUrl=await step('crop',()=>cropPortrait(screenshot,after));
-  if(typeof dataUrl!=='string' || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length>400000)return unavailable;
+  if(!after || JSON.stringify(before)!==JSON.stringify(after) || typeof screenshot!=='string' || screenshot.length>750000)return {...unavailable,reason:'screenshot_unverified'};
+  let dataUrl;
+  try{dataUrl=cropPortrait(screenshot,after);}catch{return {...unavailable,reason:'crop_failed'};}
+  if(typeof dataUrl!=='string' || !dataUrl.startsWith('data:image/jpeg;base64,') || dataUrl.length>400000)return {...unavailable,reason:'crop_failed'};
   return {status:'available',verified:true,profile_url:url,dataUrl};
 }

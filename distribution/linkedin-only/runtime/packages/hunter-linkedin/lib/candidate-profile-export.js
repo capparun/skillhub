@@ -1,3 +1,4 @@
+import {reconcileRoles,roleFields} from './experience-delivery.js';
 import {sectionCoverage, hasIncompleteEvidence} from './profile-coverage.js';
 import {reassessSkillReceipt} from './skill-receipt-coverage.js';
 import fs from 'node:fs';
@@ -9,27 +10,22 @@ import {canonicalLinkedInProfileUrl} from './profile-url.js';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const lines = value => clean(value).split(/\r?\n/).filter(Boolean);
-const months = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
-function date(value) {
-  const match = /^([a-z]{3,9} )?(\d{4})$/i.exec(clean(value));
-  if (!match) return null;
-  if (!match[1]) return {year:Number(match[2])};
-  const month = months.indexOf(match[1].slice(0,3).toLowerCase()) + 1;
-  return month ? {year:Number(match[2]),month} : null;
-}
 function photo(row, identity) {
   const value = row.photo;
-  if (canonicalLinkedInProfileUrl(value?.profile_url) !== identity) return {status:'unavailable'};
+  if(!value)return {status:'unavailable',reason:'not_requested'};
+  if(canonicalLinkedInProfileUrl(value.profile_url)!==identity)return {status:'unavailable',reason:'identity_unverified'};
+  if(value.status==='unavailable')return {status:'unavailable',reason:value.reason||'capture_unavailable'};
   if (value.status === 'default_photo') return {status:'default_photo'};
   const dataUrl = clean(value.dataUrl);
   const image = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
-  if (value.status !== 'available' || value.verified !== true || dataUrl.length > 400000 || !image) return {status:'unavailable'};
+  if (value.status !== 'available' || value.verified !== true || dataUrl.length > 400000 || !image) return {status:'unavailable',reason:value.verified===true?'invalid_image':'identity_unverified'};
   const bytes = Buffer.from(image[2],'base64');
   const magic = image[1] === 'png' ? '89504e470d0a1a0a' : 'ffd8ff';
-  return bytes.toString('hex').startsWith(magic) ? {status:'available',verified:true,dataUrl} : {status:'unavailable'};
+  return bytes.toString('hex').startsWith(magic) ? {status:'available',verified:true,dataUrl} : {status:'unavailable',reason:'invalid_image'};
 }
 const LABELS = {about:'About',experience:'Experience',education:'Education',certifications:'Licenses & certifications',skills:'Skills',languages:'Languages',projects:'Projects',services:'Services',featured:'Featured'};
 export function toCandidateProfile(row) {
+  if(row.experience_items?.length)row={...row,experience_items:reconcileRoles(row.experience_items)};
   const home = row.homepage;
   const identity = canonicalLinkedInProfileUrl(row.profile_url);
   const name = clean(row.name);
@@ -44,18 +40,15 @@ export function toCandidateProfile(row) {
     let items=summary.length ? [{lines:summary}] : [];
     let reason=observed === 'parser_miss' ? 'parser_miss' : observed === 'loading' ? 'not_rendered' : summary.length ? 'visible_summary_only' : 'not_observed';
     let status=observed === 'empty_section' && !items.length ? 'empty' : 'partial';
+    const issues=[];
     let total=home.counts?.[key];
     if(key==='experience' && row.experience_items?.length){
-      let unparsed=false;
-      items=row.experience_items.map(item=>{
-        const original=Array.isArray(item.evidence_lines) ? item.evidence_lines.filter(v=>typeof v==='string' && v!==item.title) : lines(item.raw_text);
-        if (clean(item.description) && !original.includes(item.description)) original.push(item.description);
-        const start=date(item.start_date), current=/^(present|current|至今|目前)$/i.test(clean(item.end_date)), end=current?null:date(item.end_date);
-        if(!start || (!current&&!end) || !clean(item.company) || !clean(item.title) || !original.length){
-          unparsed=true; return {lines:original};
-        }
-        return {company:item.company,title:item.title,start,end,current,...(clean(item.description)?{description:item.description}:{}),...(clean(item.location)?{location:item.location}:{}),lines:original};
+      items=row.experience_items.map((item,i)=>{
+        const {fields,missing}=roleFields(item);
+        if(missing.length)issues.push({index:i+1,missing});
+        return fields;
       });
+      const unparsed=issues.length>0;
       reason=unparsed?'parser_miss':row.experience_coverage || 'coverage_unverified';
       status=!unparsed && row.experience_coverage==='complete' && !row.experience_diagnostics?.rejected_rows?.length?'read':'partial';
     }
@@ -82,6 +75,7 @@ export function toCandidateProfile(row) {
     if (status==='read' && (hasIncompleteEvidence(row,key) ||
         (detail?.ambiguous_cards && !skillReview?.complete))) status='partial';
     const coverage=sectionCoverage({row,home,key,detail,observed,reason,status,items,total});
+    if(issues.length)Object.assign(coverage,{unstructuredCount:issues.length,fieldIssues:issues});
     if(skillReview){
       coverage.matchedRoleAssociations=skillReview.matchedAssociations;
       coverage.unresolvedCardLines=skillReview.unresolved;

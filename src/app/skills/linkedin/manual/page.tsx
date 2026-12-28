@@ -9,7 +9,7 @@ function Example({text}:{text:string}) {
 export default function Manual(){return <main className={styles.page}>
 <nav className={styles.nav} aria-label="LinkedIn 站点导航"><a href="/skills/linkedin">产品介绍</a><a href="/skills/linkedin/install">安装升级</a><a href="/skills/linkedin/manual" aria-current="page">使用手册</a></nav>
 <header className={styles.hero}><h1>LinkedIn 使用手册</h1>
-<p>适用版本 v2.1.87　·　<a href="/skills/linkedin/install">首次安装或升级</a></p>
+<p>适用版本 v2.1.90　·　<a href="/skills/linkedin/install">首次安装或升级</a></p>
 <p>复制下方示例，替换方括号里的内容，发给你的 AI 助手。已有主页链接可以直接核对履历，已有采集结果可以直接导出。</p></header>
 <nav className={styles.contents} aria-label="手册目录">
 <a href="#accounts">连接账号</a><a href="#workflow">找人和公司</a><a href="#profile">核对履历</a><a href="#coverage">看懂结果</a><a href="#export">导出资料</a><a href="#messages">消息与邀请</a><a href="#resume">中断处理</a><a href="#commands">命令参考</a>
@@ -21,9 +21,10 @@ export default function Manual(){return <main className={styles.page}>
 <section className={styles.docs}><h2>连续执行时，怎样减少等待？</h2><p>如果已选定账号并允许使用人员搜索页核验身份，助手可以在同一次连接中先核对账号，再执行一次已确认的搜索或一批履历读取。首次连接仍需等待。搜索和打开主页分别授权，不会从名单自动跳转到简历。</p><p>账号不符或平台要求验证时会停止。结果不明时，请让助手先核对任务记录，不要重新提交。</p></section>
 <section id="workflow" className={styles.docs}><h2>02　从岗位或公司开始找人</h2>
 <p>说清硬性条件和加分项。先核对搜索方案中的账号、关键词、地区筛选、人数、页数和预计用时，再确认执行。关键词里写了城市，不一定已应用地区筛选。</p>
-<p>后台搜索时，先核对能识别的结果卡片。若只读到部分结果，请查看停止原因和覆盖范围。遇到匿名限制时按计划停止，不自动翻页补足人数。</p>
+<p>后台搜索时，助手会核对结果卡片和翻页入口。页面没有加载完成时，不会把空白认作无人匹配。遇到账号验证、平台限制或结果不明时会停止。</p>
 <Example text="在曼谷找国际学校物理老师，IB 教学经验优先。先看 1 页，最多 10 人。先展示搜索方案，等我确认后只读列表。去重后列出姓名、职位、地区、主页链接和待核实项。不要打开个人主页或联系任何人。"/>
 <Example text="先找 5 家在新加坡开展业务的教育科技公司，列出业务、规模、当地业务证据和来源。先确认账号权限和筛选方案，等我选好公司再找人。"/>
+<p>按有效人数找人时，可以这样说：“我要 10 位不同人选。先查一度，不足再补二度，最多看 30 条，每组最多 2 页。先列方案，等我确认。”只有具名且有本人主页的人选才计入目标。同一主页只算一次。二度搜索若首页仅前三位具名、其余明确匿名，第二页也全部明确匿名，即使还能翻页也会提前结束该组。请查看还差几人，再决定是否扩大范围。</p>
 <p>逐项看实际浏览页数、去重人数和停止原因。达到人数上限只表示本轮结束。匿名结果、同名但主页不同的人要分开处理。列表里没有写 IB 经历的，先留作待核实。</p></section>
 <section id="profile" className={styles.docs}><h2>03　核对一份或多份履历</h2>
 <p>提供个人主页链接，或从上一步名单中点选。默认后台读取主页摘要、工作经历和教育详情。多位人选可一次给出链接和人数上限，按顺序处理。</p>

@@ -67,6 +67,8 @@ Windows 固定入口自动复用已有桥接；缺服务时在当前命令内启
 
 ## 普通搜索固定入口
 
+顾问按可用人数寻访且未限定人脉时，优先提议一度、二度补充，按 [有效人数目标](references/search-plan-command.md) 设置 target_valid。只执行已确认的筛选组，按 effective_results 交付。明确指定人脉或要求不限人脉时保留原条件。
+
 单关键词和常见多组关键词搜索，按[固定搜索入口](references/search-plan-command.md)使用 `search-plan --input search.json`，不临时生成浏览器采集或批跑 JS；先完成搜索方案确认。JSON 是任务参数，产品自带 .mjs 是固定入口，两者不属于临时编码。
 
 ## 可选的任务记录与恢复流程
@@ -251,4 +253,7 @@ task-status 恢复账本和实体观察；按覆盖决定下一步。用 task-as
 
 输出 candidate-profile.v1 及 manifest.json，每人一项含 name、url、receipt.path、receipt.sha256。未核实身份或采集时间时停止。只有已核验本人图像才内嵌，缺图标为 unavailable。主页可见摘要和未核全栏目保留 partial，明确空态才记为 empty。主 Agent 决定后续业务动作。详见 [数据契约](references/candidate-profile.v1.md)。
 
-采集时可在 profile-read-batch 的输入 JSON 中显式设置 `profile_photo:true`、`skills_details:true`、`certification_details:true`。头像在相同主页核对顶卡姓名、照片控件和可见边界，从浏览器截图裁切，源图不另行下载。技能和证书优先沿同人主页链接读取。明确请求详情且主页加载未完成、未见入口时，先读经历和教育，再以已核验的同人公开主页路径访问各请求栏目一次。核对详情页域名、路径及卡片。未提供可靠总数时保留 partial，禁止用历史数量补齐。只有已知总数匹配且正文稳定时标为完整。缺乏总数或未核全时保留 partial。
+profile-read-batch 默认核验并内嵌本人头像，明确不取头像时设置 `profile_photo:false`。可按需设置 `skills_details:true`、`certification_details:true`。头像在相同主页核对顶卡姓名、照片控件和可见边界，从浏览器截图裁切，源图不另行下载。技能和证书优先沿同人主页链接读取。明确请求详情且主页加载未完成、未见入口时，先读经历和教育，再以已核验的同人公开主页路径访问各请求栏目一次。核对详情页域名、路径及卡片。未提供可靠总数时保留 partial，禁止用历史数量补齐。只有已知总数匹配且正文稳定时标为完整。缺乏总数或未核全时保留 partial。
+
+交接前逐项看 Experience.coverage.fieldIssues（序号从 1 起）与 photo.reason。日期证据不足时仅交付已知字段并保留 partial，禁止补成在职或挪用相邻岗位日期。rejectedCount 只计采集拒绝行，unstructuredCount 单独计无法完整结构化的岗位。旧回执没有头像字段时不补采。
+单页搜索明确允许 anonymousPolicy=continue，且后台稳定、具名及受限卡片合计覆盖全页、无未知卡片时，可保留 background_dom_only 局部结果并继续计划。plan_completed 仅指计划已执行，仍要报告 partial。遇中断、身份异常、验证或限流立即停止。

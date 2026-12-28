@@ -694,6 +694,15 @@ test('non-nav page strip with aria-current=true requires sequential labeled cont
   const document={visibilityState:'hidden',querySelector:()=>root,querySelectorAll:s=>s==='main'?[root]:s.startsWith('button,')?controls:[],scrollingElement:{}};
   const read=(n=1)=>runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(pageURL(url,n)),URL,innerHeight:750,getComputedStyle:()=>({display:hidden?'none':'block'})});
   const canAdvance=n=>read(n).diagnostics.layout.numbered_next;
+  if(hidden){
+   const original=group.closest;
+   group.closest=()=>group;
+   assert.equal(read().diagnostics.layout.verified_page_strips,1);
+   buttons[1].label='Rating';
+   assert.equal(read().diagnostics.layout.verified_page_strips,0);
+   buttons[1].label='第 2 页';
+   group.closest=original;
+  }
   assert.equal(canAdvance(1),true);assert.equal(read().pagination.selectedPage,1);
   assert.equal(read().pagination.nextEnabled,!hidden);
   if(hidden){
@@ -774,4 +783,55 @@ test('loading on main itself blocks early hidden extraction until cleared',async
  assert.equal(busy.loading,true);assert.equal(ready.loading,false);
  const r=await collectOrdinarySearch({...f.config,limit:3,read:async()=>f.config.clock()<3000?busy:ready});
  assert.equal(r.timing.readiness_ms,5000);
+});
+test('stable background local partial needs explicit continue and all cards accounted for',async()=>{
+ for(const [anonymousPolicy,unresolved] of [['continue',0],['stop',0],['continue',1]]){
+  const f=fixture([[row(1)]]),read=f.config.read;
+  const r=await collectOrdinarySearch({...f.config,anonymousPolicy,maxPages:1,read:async()=>({
+   ...await read(),results:[{...row(1),card_source:'background_dom',rawLines:['Fixture','Teacher']}],
+   identity:{visibility_limited:7-unresolved,unresolved,cards:8},
+   diagnostics:{layout:{hidden_main:true,cards:8,ready:'complete',rendered_cards:0}}
+  })});
+  assert.equal(r.completeness,'partial');
+  if(anonymousPolicy==='continue'&&!unresolved){
+    assert.equal(r.interruption,null);assert.equal(r.stop_reason,'background_dom_only');
+    assert.ok(r.timing.total_ms<4000);
+  }else assert.ok(r.interruption);
+ }
+});
+test('stable hidden mixed then anonymous pages use verified pager only',async()=>{
+ for(const mode of ['normal','unresolved','repeat','login','delayed','flat_header']){
+  const f=fixture([[row(1)],[row(2)],[row(3)]]),read=f.config.read;
+  let rounds=0;
+  const r=await collectOrdinarySearch({...f.config,maxPages:3,limit:30,anonymousPolicy:'continue',read:async()=>{
+   const frame=await read(),p=frame.pagination.selectedPage;
+   if(!rounds++)return {...frame,loading:true,results:[],noResults:false};
+   const n=p===1?(mode==='delayed'&&rounds<6?2:3):0;
+   const u=mode==='unresolved'?1:0;
+   return {...frame,login:mode==='login'&&p===2,results:Array.from({length:n},(_,i)=>({...row(i),card_source:'background_dom'})),
+    identity:{cards:10,identified:n,visibility_limited:10-n-u,unresolved:u},card_signature:mode==='repeat'?'same':'page'+p,
+    diagnostics:{layout:{ready:'complete',visibility:'hidden',hidden_main:true,mains:1,cards:10,rendered_cards:0,numbered_next:true,verified_page_strips:1,
+      unlinked_headers:Array.from({length:10-n},(_,i)=>({position:n+i+1,marker:'LinkedIn Member',source:mode==='flat_header'?'flat_prefix':'paragraph'})),
+      structure:{gate:n?'card_rejected':'no_identified_cards',outcomes:{accepted:n}}}}};
+  }});
+  if(mode==='unresolved'||mode==='flat_header'){assert.equal(r.interruption.code,'background_dom_only');assert.equal(f.calls.navigate.length,0);continue}
+  if(mode==='login'){assert.ok(r.interruption);assert.equal(f.calls.navigate.length,1);continue}
+  assert.equal(r.pages_viewed,mode==='repeat'?2:3);assert.equal(r.results.length,3);assert.equal(r.interruption,null);
+  assert.equal(r.stop_reason,mode==='repeat'?'no_new_people':'page_limit');assert.ok(r.timing.total_ms<9000);
+ }
+});
+
+test('unlinked cards require an explicit member header, not a mutual connection mention',async()=>{
+ const vm=await import('node:vm');
+ const {inspectOrdinarySearchDOM}=await import('../lib/ordinary-search-collector.js');
+ const cards=['LinkedIn Member','领英会员','Loading',''].map(header=>({
+  textContent:header+'Teacher · LinkedIn Member',
+  querySelector:()=>null,querySelectorAll:s=>s==='p'?[{textContent:header},{textContent:'Teacher · LinkedIn Member'}]:[]
+ }));
+ const root={querySelector:()=>null,querySelectorAll:s=>s==='li.reusable-search__result-container'?cards:[]};
+ const document={querySelector:()=>root,querySelectorAll:()=>[],scrollingElement:{scrollTop:0,clientHeight:100,scrollHeight:100}};
+ const r=vm.runInNewContext('('+inspectOrdinarySearchDOM.toString()+')()',{document,location:new URL(url),URL,innerHeight:100,getComputedStyle:()=>({overflowY:'visible'})});
+ assert.equal(r.identity.visibility_limited,2);
+ assert.equal(r.identity.unresolved,2);
+ assert.deepEqual(Array.from(r.diagnostics.layout.unlinked_headers,v=>v.marker),['LinkedIn Member','领英会员',null,null]);
 });

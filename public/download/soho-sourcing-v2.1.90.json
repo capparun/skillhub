@@ -1,0 +1,10 @@
+{
+  "product": "soho-sourcing",
+  "version": "2.1.90",
+  "file": "soho-sourcing-v2.1.90.tar.gz",
+  "sha256": "6b5a8a3adfbc1aa180489f913f7fe416674de46402a9865390554547c389fe9a",
+  "sizeBytes": 771811,
+  "fileCount": 345,
+  "releaseStatus": "stable",
+  "updateServerUrl": "https://hunterskill.skills101.site"
+}

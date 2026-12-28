@@ -137,3 +137,65 @@ test('fresh plan with invalid query cannot create task or dispatch',async t=>{
  await assert.rejects(searchPlan(input,options),{code:'invalid_search_query'});
  const {stat}=await import('node:fs/promises');await assert.rejects(stat(input.directory),{code:'ENOENT'});
 });
+test('one local background partial retains evidence and continues approved groups only',async t=>{
+ const input=await setup(t);input.queries[0].anonymousPolicy='continue';
+ let calls=0;
+ const result=await searchPlan(input,{...options,execute:async()=>++calls===1?
+ {status:'partial',data:{results:[row('one')],stop_reason:'background_dom_only',interruption:null},coverage:{stop_reason:'background_dom_only'}}:receipt([row('two')])});
+ assert.equal(calls,2);assert.equal(result.status,'partial');assert.equal(result.plan_completed,true);
+ assert.equal(result.groups[0].stop_reason,'background_dom_only');assert.equal(result.counts.named,2);
+});
+test('distinguishes cards from unique named profile handoffs',async t=>{
+ const input=await setup(t,1);
+ const r=await searchPlan(input,{...options,execute:async()=>({status:'partial',data:{page_observations:[{cards_inspected:10,named_people:3}],results:[row('a'),row('a'),{...row('b'),url:'https://example.org/in/b/'}]}})});
+ assert.deepEqual([r.funnel.cards,r.funnel.named,r.funnel.valid_profile_rows,r.funnel.ready_for_dedup,r.funnel.shortfall],[10,3,2,1,9]);
+});
+
+test('network priority counts valid unique profiles and stops before fallback',async t=>{
+ const x=await setup(t,3);x.target_valid=2;
+ x.queries.forEach((q,i)=>q.connection=i?'1st':'2nd');
+ const seen=[];
+ const r=await searchPlan(x,{...options,execute:async req=>{
+   seen.push(req.input.keyword);
+   return receipt(seen.length===1?[row('Alice'),row('alice'),row('ACo123')]:[row('Bob')]);
+ }});
+ assert.deepEqual(seen,['query1','query2']);assert.equal(r.stop_reason,'target_reached');
+ assert.equal(r.funnel.ready_for_dedup,2);assert.equal(r.effective_results.length,2);
+});
+test('two no-gain supplement pages stop only that keyword; cumulative rows counted once',async t=>{
+ const x=await setup(t,2);x.target_valid=3;
+ x.queries.forEach(q=>Object.assign(q,{connection:'2nd',max_pages:3}));
+ let n=0;
+ const r=await searchPlan(x,{...options,execute:async req=>{
+   n++;const rows=req.input.keyword==='query0'?Array.from({length:n},(_,i)=>row('ACo'+i)):[row('bob')];
+   return {...receipt(rows),resume:req.input.keyword==='query1'?null:{...req,operation:'search.next',input:{...req.input,cursor:join(x.directory,'cursor'+n)}}};
+ }});
+ assert.equal(r.groups[1].no_gain_stop,true);assert.equal(r.groups[2].keyword,'query1');
+ assert.equal(r.funnel.shortfall,2);assert.equal(r.status,'partial');assert.equal(r.counts.observed_rows,3);
+});
+test('network strategy stops on challenge even with results',async t=>{
+ const x=await setup(t);x.target_valid=1;x.queries.forEach(q=>q.connection='1st');
+ const r=await searchPlan(x,{...options,execute:async()=>({...receipt([row('bob')]),error:{code:'challenge'}})});
+ assert.equal(r.queries_executed,1);assert.equal(r.stop_reason,'operation_interrupted');
+});
+
+for(const variant of ['anonymous','missing','different_order','named_second','first_degree','interrupted']){
+ test('second page early stop: '+variant,async t=>{
+  const x=await setup(t,1);x.target_valid=10;x.max_results=30;
+  Object.assign(x.queries[0],{connection:variant==='first_degree'?'1st':'2nd',limit:30,max_pages:3,evidence:true});
+  let page=0;
+  const rows=[];
+  const r=await searchPlan(x,{...options,execute:async()=>{
+   page++;
+   const chunk=Array.from({length:10},(_,i)=>page===1&&i<3?row('user'+i):{identity_status:'unresolved',name:'',card_evidence:{raw_lines:['LinkedIn Member']}});
+   if(page===1&&variant==='different_order')chunk.reverse();
+   if(page===2&&variant==='missing')delete chunk[1].card_evidence;
+   if(page===2&&variant==='named_second')chunk[3]=row('next');
+   rows.push(...chunk);
+   return {status:'partial',data:{stop_reason:'page_limit',results:rows.slice(),page_observations:[{page,cards_inspected:10,named_people:chunk.filter(v=>v.name).length,unresolved_cards:0}],interruption:page===2&&variant==='interrupted'?{code:'challenge'}:null},resume:{input:{cursor:join(x.directory,String(page))}}};
+  }});
+  assert.equal(page,['anonymous','interrupted'].includes(variant)?2:3);
+  assert.equal(r.groups[1].strategy_stop==='second_page_anonymous',variant==='anonymous');
+  if(variant==='interrupted')assert.equal(r.stop_reason,'operation_interrupted');
+ });
+}

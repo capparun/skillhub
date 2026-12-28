@@ -1,3 +1,4 @@
+import {reconcileRoles,roleFields} from './lib/experience-delivery.js';
 import {collectionState} from './lib/profile-coverage.js';
 import {captureProfilePhoto} from './lib/profile-photo.js';
 import {loadSections} from './lib/profile-loading.js';
@@ -445,6 +446,7 @@ async function collectProfile(page, url, waitSeconds, { getCommand, adaptive, ce
     basics.photo=await captureProfilePhoto(page,resolvedUrl,basics.name);
     photoMs=Date.now()-started;
   }
+  if(adaptive&&!portrait)basics.photo={status:'unavailable',reason:'not_requested',profile_url:resolvedUrl};
   const deferred=[];
   let certificationMs=0;
   let skillsMs=0;
@@ -528,6 +530,15 @@ async function collectProfile(page, url, waitSeconds, { getCommand, adaptive, ce
     experienceCoverage = Array.isArray(result) ? 'unknown' : result?.coverage ?? 'unknown';
   }
 
+  experienceItems=reconcileRoles(experienceItems);
+  const fieldIssues=experienceItems.flatMap((item,index)=>{
+    const {missing}=roleFields(item);
+    return missing.length?[{index:index+1,missing}]:[];
+  });
+  if(fieldIssues.length){
+    experienceDiagnostics={...experienceDiagnostics,field_issues:fieldIssues};
+    if(['complete','likely_complete','ok','observed'].includes(experienceStatus))experienceStatus='parser_miss';
+  }
   const experienceMs = Date.now() - timingStart - basicsMs - certificationMs - skillsMs - photoMs;
   advance('education');
   const educationCommand = getCommand?.('hunter-linkedin/profile-education');
@@ -855,7 +866,7 @@ cli({
   navigateBefore: false,
   strategy: Strategy.COOKIE,
   args: [
-    { name: 'input', type: 'string', required: true, help: 'JSON 文件，字段 profile_urls[]（可选 output、resume、wait_seconds、education_wait_ms、certification_details、limit）' },
+    { name: 'input', type: 'string', required: true, help: 'JSON 文件，字段 profile_urls[]（可选 output、resume、wait_seconds、education_wait_ms、profile_photo（默认 true）、skills_details、certification_details、limit）' },
     { name: 'output', type: 'string', required: false, help: '结果与检查点目录；默认 ~/.hunter/channels/linkedin/profile-batch' },
     { name: 'resume', type: 'string', required: false, help: '已有检查点文件；默认输出目录下的 checkpoint.jsonl' },
     { name: 'wait', type: 'number', required: false, help: '主页身份初检上限秒数，默认 8；就绪后立即读取' },
@@ -903,7 +914,7 @@ cli({
       let row;
       try {
         row = normalizeRow(
-          await readProfileFromPage(trackPageVisits(home, onVisit), url, waitSeconds, { adaptive:true, freshHomepage:home !== page, certificates:input.certification_details === true, skillsDetails:input.skills_details === true, portrait:input.profile_photo === true, isolateVisible, getCommand: name => getRegistry().get(name), educationWaitMs, detailPool, deadlineMs, inspectSession:inspectFailedSession }),
+          await readProfileFromPage(trackPageVisits(home, onVisit), url, waitSeconds, { adaptive:true, freshHomepage:home !== page, certificates:input.certification_details === true, skillsDetails:input.skills_details === true, portrait:input.profile_photo !== false, isolateVisible, getCommand: name => getRegistry().get(name), educationWaitMs, detailPool, deadlineMs, inspectSession:inspectFailedSession }),
           url,
         );
       } finally {

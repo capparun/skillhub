@@ -70,7 +70,7 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
     return;
   }
   const results=[],seen=new Set(),resultCards=[];
-  const unresolvedReferences=[];
+  const unresolvedReferences=[],unlinkedHeaders=[];
   const identities={identified:0,visibility_limited:0,unresolved:0,cards:items.length,source:items.length?'result_cards':'link_fallback'};
   // 1 = added, 0 = valid duplicate card, -1 = link outside the profile URL contract.
   // textContent concatenates card lines without separators, so "headline" and "location"
@@ -88,12 +88,19 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
       const id=u.pathname.split('/')[2];if(seen.has(id))return 0;seen.add(id);results.push({profileId:id,profileUrl:u.href,rawName:rawName.replace(/\s+/g,' ').trim(),rawLines:rawLines.slice(0,8),openToWork});return 1;
     }catch{return -1;}
   };
-  for(const item of items){
+  for(const [index,item] of items.entries()){
     const link=item.querySelector('a[href*="/in/"]');
     const keys=[item,...(item.querySelectorAll?.('[componentkey]')??[])].map(node=>node.getAttribute?.('componentkey')||'');
     if(!link){
       unresolvedReferences.push({component_keys:keys,rawLines:cardLines(item),rawName:item.textContent||'',source_url:url,openToWork:cardOpenToWork(item)});
-      identities[anonymousName.test(item.textContent||'')?'visibility_limited':'unresolved']++;
+      // Hidden cards concatenate paragraphs in textContent. A mutual contact
+      // or headline can mention a member even while the header is pending.
+      const first=item.querySelectorAll?.('p')?.[0];
+      const header=(first ? first.textContent : (item.innerText||item.textContent)?.split(/\r?\n/)[0])?.trim()??'';
+      const flat=!first&&!item.innerText&&!/[\r\n]/.test(item.textContent??'');
+      const marker=header.match(flat?/^(LinkedIn Member|领英会员|LinkedIn会员)(?=\s|$)/i:/^(LinkedIn Member|领英会员|LinkedIn会员)$/i)?.[1]??null;
+      unlinkedHeaders.push({position:index+1,source:first?'paragraph':flat&&marker!==header?'flat_prefix':'line',marker});
+      identities[marker?'visibility_limited':'unresolved']++;
       continue;
     }
     const state=add(link,item.textContent||link.textContent||'',cardLines(item),cardOpenToWork(item));
@@ -287,10 +294,11 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
     ['aria-current','aria-pressed','aria-selected'].some(key=>node.getAttribute(key)==='true') &&
     (node.parentElement?.closest?.(pagerSelector)||node.getAttribute('aria-current')==='true'&&pageLabel(node)))
     .filter(node=>{
-      if(node.parentElement?.closest?.(pagerSelector))return true;
+      // A semantic nav can also contain a verified numeric strip. Only a
+      // validated strip counts as proof for hidden mixed-result pages.
       const group=pageStrip(node);
       if(group)strips.set(node,group);
-      return !!group;
+      return !!group || !!node.parentElement?.closest?.(pagerSelector);
     });
   if(!currentControls.length && alternate.length===1){
     currentControls.push(alternate[0]);
@@ -356,7 +364,7 @@ export function inspectOrdinarySearchDOM(mode='inspect'){
       if(group.closest?.('[role="listitem"],[aria-roledescription="carousel"]'))ordinalSummary.adjacent_in_card++;
     }
   }
-  const layout={verified_page_strips:strips.size,...(!next.length?{ordinal_summary:ordinalSummary}:{}),alternate_markers:alternate.length,current_markers:currentControls.length,ordinal_controls:controls.filter(node=>ordinal(node)).length,numbered_next:numberedNext,...(hiddenMain?{structure}:{}),hidden_main:hiddenMain,identified_links:identities.identified,
+  const layout={unlinked_headers:unlinkedHeaders,verified_page_strips:strips.size,...(!next.length?{ordinal_summary:ordinalSummary}:{}),alternate_markers:alternate.length,current_markers:currentControls.length,ordinal_controls:controls.filter(node=>ordinal(node)).length,numbered_next:numberedNext,...(hiddenMain?{structure}:{}),hidden_main:hiddenMain,identified_links:identities.identified,
     cards_with_paragraphs:items.filter(item=>item.querySelectorAll?.('p')?.length>=2).length,
     mains:mains.length,rendered_mains:visible.length,visibility:document.visibilityState,
     ready:document.readyState,cards:items.length,
@@ -425,9 +433,21 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
       // Only use background rows on entry, never during scrolling.
       const eligible=initial && !previous && page===pagesRead+1;
       const verified=frame.results.filter(row=>row.card_source==='background_dom');
-      const usable=eligible && !frame.loading && !frame.noResults && verified.length>0 &&
+      // The structural parser only processes linked cards. Explicit Member cards
+      // have no personal link and must never be promoted to named results.
+      const limited=frame.identity?.visibility_limited;
+      const exactHeaders=!layout.unlinked_headers?.some(h=>h.source==='flat_prefix'||!h.marker);
+      const accounted=exactHeaders && anonymousPolicy==='continue' && limited>0 && frame.identity.unresolved===0 &&
+        layout.hidden_main && layout.visibility==='hidden' && layout.mains===1 &&
+        layout.verified_page_strips===1 && layout.numbered_next===true &&
+        frame.pagination?.selectedPage===page && Boolean(frame.card_signature) &&
+        frame.identity.cards===layout.cards && frame.identity.identified===verified.length &&
+        verified.length===frame.results.length && verified.length+limited===layout.cards &&
+        (verified.length ? layout.structure?.outcomes?.accepted===verified.length :
+          layout.structure?.gate==='no_identified_cards');
+      const usable=eligible && !frame.loading && !frame.noResults && (verified.length>0||accounted) &&
         frame.results.length<=layout.cards;
-      const signature=usable?JSON.stringify([layout.cards,layout.numbered_next,layout.ready,
+      const signature=usable?JSON.stringify([accounted,layout.cards,layout.numbered_next,layout.ready,
         frame.pagination?.selectedPage,frame.identity,frame.card_signature,
         frame.results.map(r=>[r.profileId,r.card_source,r.rawLines])]):null;
       if(signature!==priorDOM){priorDOM=signature;stableSince=clock();}
@@ -437,6 +457,14 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
         !usable?'structure_unavailable':clock()-stableSince<1000?'unstable':'stable';
       const remaining=waitMs-(clock()-start);
       const readyDOM=usable && layout.ready==='complete';
+      if(readyDOM && accounted && clock()-stableSince>=2000){
+        sample.return_reason='stable_background_pager';
+        frame.background_paged=true;
+        frame.pagination={nextExists:true,nextEnabled:true,selectedPage:page};
+        // Hidden anonymous cards count as observations, never as handoff URLs.
+        frame.unresolved_references=[];
+        break;
+      }
       const allParsed=readyDOM && layout.structure?.gate==='accepted' &&
         !frame.identity?.visibility_limited && !frame.identity?.unresolved && verified.length===layout.cards;
       const newIds=new Set(verified.filter(row=>!rowKeys(row).some(key=>seen.has(key))).map(row=>row.profileId));
@@ -444,8 +472,12 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
       const enough=results.length+newIds.size>=limit;
       const advance=allParsed && fresh && layout.numbered_next===true && frame.pagination?.selectedPage===page;
       const anonymousStop=anonymousPolicy==='stop' && frame.identity?.visibility_limited>0;
-      const early=readyDOM && fresh && (advance||enough||anonymousStop) && clock()-stableSince>=2000;
-      if(early || (remaining<=0 && usable && clock()-stableSince>=1000)){
+      const localPartial=exactHeaders && readyDOM && anonymousPolicy==='continue' && maxPages===1 &&
+        frame.identity?.unresolved===0 && frame.identity.visibility_limited>0 &&
+        verified.length===frame.results.length && verified.length+frame.identity.visibility_limited===layout.cards &&
+        verified.every(row=>row.profileId && row.profileUrl && row.identity_status!=='unresolved');
+      const early=readyDOM && fresh && (advance||enough||anonymousStop||localPartial) && clock()-stableSince>=2000;
+      if(early || (remaining<=0 && usable && verified.length>0 && clock()-stableSince>=1000)){
         if(!fresh)fail('no_new_people');
         sample.return_reason=early?'stable_background':'deadline';
         if(advance){
@@ -460,6 +492,7 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
         frame.identity={...frame.identity,cards:layout.cards,identified:verified.length,
           unresolved:Math.max(0,layout.cards-verified.length-(frame.identity?.visibility_limited??0))};
         frame.background_partial=true;
+        frame.local_partial=localPartial && early;
         frame.pagination={nextExists:null,nextEnabled:null};
         break;
       }
@@ -500,7 +533,7 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
       const identity=identityOf(frame);
       const hasCards=identity.visibility_limited||identity.unresolved||frame.results.length;
       // Unresolved or still-anonymous cards can be an intermediate render; wait before classifying.
-      if(frame.background_partial)return frame;
+      if(frame.background_partial||frame.background_paged)return frame;
       if(!frame.loading && !identity.visibility_limited && !identity.unresolved && (frame.noResults||frame.results.length))return frame;
       const signature=[frame.loading,frame.results.length,identity.visibility_limited,identity.unresolved,frame.pagination?.nextExists,frame.pagination?.nextEnabled].join('/');
       if(signature===lastSignature)stable++;
@@ -553,7 +586,8 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
         }
         if(frame.background_partial){
           stop=anonymousPolicy==='stop' && cardState.visibility_limited>0?'profile_identity_unavailable':'background_dom_only';
-          interruption={code:stop};break;
+          if(!frame.local_partial)interruption={code:stop};
+          break;
         }
         cardState=identityOf(frame);
         // Unresolved cards are counted and reported, but they do not stop the page:
@@ -648,7 +682,7 @@ export async function collectOrdinarySearch({read,inspectTab,navigate,scroll,sea
   // Cursors after "no next page", "no new people" or "pagination unavailable" mislead callers
   // into rereading the same page, so those terminal stops never expose one.
   const lastObserved=pageObservationsList.at(-1);
-  const resumable=!complete&&!interruption&&!['visibility_limited_pagination_end','no_new_people','pagination_unavailable'].includes(stop)&&Boolean(pendingIds||(lastObserved?.next_exists&&lastObserved?.next_enabled));
+  const resumable=!complete&&!interruption&&stop!=='background_dom_only'&&!['visibility_limited_pagination_end','no_new_people','pagination_unavailable'].includes(stop)&&Boolean(pendingIds||(lastObserved?.next_exists&&lastObserved?.next_enabled));
   return {results,unresolved_references:pendingReferences(),observation_warnings:incompletePages.map(page=>({page,code:'page_not_fully_observed',action:'continued_to_verified_next_page',coverage:'partial'})),page_observations:pageObservationsList,identity_summary:identitySummary,filter_observations:[...filterObservations.values()],new_count:results.length-(previous?.results?.length??0),returned_count:results.length,pages_viewed:pagesRead,scroll_rounds:scrollRounds,stop_reason:stop,completeness:complete?'complete':'partial',truncated:!complete,interruption,
     query_fingerprint:fingerprint,timing:{...timing,total_ms:clock()-began},resume:resumable?{page,results,unresolved_references:pendingReferences(),query_fingerprint:fingerprint,page_ids:pendingIds,anonymous_policy:anonymousPolicy}:null};
 }

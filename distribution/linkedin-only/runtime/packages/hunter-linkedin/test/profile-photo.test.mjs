@@ -49,3 +49,20 @@ test('capture transport failure carries a photo substage without losing the erro
  await assert.rejects(captureProfilePhoto(page,url,'Fixture'),
    error=>error.code==='max_attempts_exhausted' && error.details.portrait_stage==='capture');
 });
+test('lazy image gets a bounded recheck and defaults are not captured',async()=>{
+ let reads=0;
+ const photo=await captureProfilePhoto({evaluate:async()=>++reads===1?{unavailable:true,reason:'image_not_loaded'}:{defaultPhoto:true},screenshot:()=>assert.fail()},url,'Fixture');
+ assert.equal(photo.status,'default_photo');assert.equal(reads,2);
+});
+test('lazy top card is revealed before checking pixels and only on first observation',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const {inspectPortrait}=await import('../lib/profile-photo.js');
+ let scrolls=0;
+ const img={alt:'Fixture',complete:false,naturalWidth:0,closest:()=>null,scrollIntoView:()=>scrolls++};
+ const heading={innerText:'Fixture',closest:()=>({querySelectorAll:()=>[img]})};
+ for(const reveal of [true,false]){
+  const r=runInNewContext('('+inspectPortrait.toString()+')("/in/fixture","Fixture",reveal)',{reveal,location:new URL(url),document:{querySelector:()=>heading}});
+  assert.equal(r.reason,'image_not_loaded');
+ }
+ assert.equal(scrolls,1);
+});

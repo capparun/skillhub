@@ -39,10 +39,10 @@ export function LinkedInLanding({release,releaseState,appUrl,view='overview'}:Pr
  const nav=<nav className={styles.nav} aria-label="LinkedIn 站点导航"><Link aria-current={view==='overview'?'page':undefined} href="/skills/linkedin">产品介绍</Link><Link aria-current={view==='install'?'page':undefined} href="/skills/linkedin/install">安装升级</Link><Link href="/skills/linkedin/manual">使用手册</Link></nav>;
  if(view==='overview') return <main className={styles.page}>{nav}
  <header className={styles.intro}>
-   <p className={styles.edition}>猎策 · LinkedIn　/　v2.1.87</p>
+   <p className={styles.edition}>猎策 · LinkedIn　/　v2.1.90</p>
    <h1>LinkedIn 人才寻访</h1>
    <p>把岗位要求或候选人链接发给 WorkBuddy 等 AI 助手。用你自己的 LinkedIn 账号找人、核对履历，拿到一份有来源、能复查的候选名单。</p>
-   <p>选定账号并确认范围后，助手可在一次任务中核验身份，再搜索或读取一批履历，减少重复连接。只看名单时不会自动打开个人主页。</p>
+   <p>想找 10 位能核对身份的人？可以先搜一度人脉，不足时再按你确认的方案补搜二度。只计算有姓名和本人主页的不同人选，匿名卡片单独统计。只看名单时不会自动打开个人主页。</p>
    <div className={styles.links}><Link href="/skills/linkedin/install">安装或升级</Link><Link href="/skills/linkedin/manual">查看手册与示例</Link></div>
  </header>
  <aside className={styles.example} aria-label="寻访示例">
